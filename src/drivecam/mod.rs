@@ -191,8 +191,8 @@ pub use self::config::{DriveCamConfig, EyeOffset};
 #[cfg(windows)]
 pub(crate) use self::game::EXPECTED_SIZE_OF_IMAGE;
 pub use self::game::{
-    Phase, PlayerVehInfo, VehicleClass, phase_known, veh_controls, vehicle_model_hash,
-    vehicle_phase,
+    Phase, PlayerVehInfo, VehicleClass, phase_known, read_entity_pose, veh_controls,
+    vehicle_model_hash, vehicle_phase,
 };
 
 pub fn config_snapshot() -> DriveCamConfig {

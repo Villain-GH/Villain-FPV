@@ -26,11 +26,16 @@ pub struct Tank {
     pub electric: bool,
 }
 
+/// Consecutive missing reads tolerated before dropping a latched fuel level (flicker guard).
+const FLICKER_GUARD_MISSES: u8 = 15;
+
 struct State {
     /// Pointer and handle, `None` on foot.
     vehicle: Option<(u64, u32)>,
     /// `None` when the vehicle has no tank, such as a bicycle.
     level: Option<f32>,
+    /// Consecutive frames where `fuel_level` returned `None` while still in the same vehicle.
+    none_streak: u8,
     electric: bool,
     filled: Option<Instant>,
 }
@@ -40,8 +45,26 @@ impl State {
         Self {
             vehicle,
             level: None,
+            none_streak: 0,
             electric: false,
             filled: None,
+        }
+    }
+
+    fn apply_sample(&mut self, sample: Option<f32>) {
+        match sample {
+            Some(l) if l.is_finite() => {
+                self.level = Some(l.clamp(0.0, 1.0));
+                self.none_streak = 0;
+            }
+            _ => {
+                if self.level.is_some() {
+                    self.none_streak = self.none_streak.saturating_add(1);
+                    if self.none_streak >= FLICKER_GUARD_MISSES {
+                        self.level = None;
+                    }
+                }
+            }
         }
     }
 }
@@ -107,7 +130,7 @@ pub unsafe fn tick(base: usize, veh: Option<(u64, u32)>) {
     }
 
     let mut st = lock_for(veh);
-    st.level = level;
+    st.apply_sample(level);
     st.electric = electric.unwrap_or(st.electric);
     let electric = st.electric;
     if filled {
@@ -130,4 +153,29 @@ pub fn set_for_test(vehicle: Option<(u64, u32)>, tank: Option<Tank>) {
     *st = State::new(vehicle);
     st.level = tank.map(|t| t.level);
     st.electric = tank.is_some_and(|t| t.electric);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flicker_guard_latches_transient_misses_and_clears_persistent_none() {
+        let mut st = State::new(Some((0x1000, 0x40001)));
+        st.apply_sample(Some(0.62));
+        assert_eq!(st.level, Some(0.62));
+        for _ in 0..(FLICKER_GUARD_MISSES - 1) {
+            st.apply_sample(None);
+            assert_eq!(st.level, Some(0.62));
+        }
+        // A valid reading resets the miss streak.
+        st.apply_sample(Some(0.61));
+        assert_eq!(st.level, Some(0.61));
+        assert_eq!(st.none_streak, 0);
+        // Sustained None eventually clears (e.g. tankless vehicle).
+        for _ in 0..FLICKER_GUARD_MISSES {
+            st.apply_sample(None);
+        }
+        assert_eq!(st.level, None);
+    }
 }

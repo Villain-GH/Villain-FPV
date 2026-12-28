@@ -13,6 +13,7 @@
 mod config;
 mod dial;
 mod drivecam;
+mod drivetrain;
 mod driving_view;
 mod exposure;
 mod fov;
@@ -28,6 +29,7 @@ mod settings_file;
 mod shop;
 mod speedometer;
 mod view_key;
+mod wheel;
 #[cfg(any(windows, test))]
 mod win;
 
@@ -288,6 +290,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     minimap::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
+    wheel::apply_config(cfg);
     #[cfg(windows)]
     {
         win::first_person::set_enabled(cfg.first_person);
@@ -523,6 +526,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
+    let (wh_steer, wh_anim) = wheel::install(base, install);
 
     listeners.input.reload = Some(on_reload);
     listeners.input.keys = Some(on_keys);
@@ -533,7 +537,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, driving_view={}, mirrors={}, exposure={}, minimap={}, phone_focus={}, fov={}/3, lod_fix={})",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, driving_view={}, mirrors={}, exposure={}, minimap={}, phone_focus={}, fov={}/3, lod_fix={}, wheel_steer={}, wheel_anim={}/3)",
         ini.display(),
         mg,
         dc,
@@ -543,7 +547,9 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         mm,
         pf,
         fovs,
-        lod
+        lod,
+        wh_steer,
+        wh_anim
     ));
     true
 }

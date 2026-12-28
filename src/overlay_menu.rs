@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.5.0.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -19,6 +19,7 @@ use crate::config::{self, Config, InputMode, SpeedoLayout};
 use crate::dial::Colors as DialColors;
 use crate::drivecam::{self, DriveCamConfig, EyeOffset, VehicleClass};
 use crate::manual_gearbox::{self, pad};
+use crate::wheel::{self, CapturedBind, WheelBindTarget, WheelConfig};
 
 const VK_BACK: u8 = 0x08;
 const VK_TAB: u8 = 0x09;
@@ -56,7 +57,13 @@ enum BindTarget {
     ShiftDownKey,
     ClutchKey,
     ManualKey,
+    ParkKey,
     HudKey,
+    SignalLeftKey,
+    SignalRightKey,
+    CruiseKey,
+    CruiseUpKey,
+    CruiseDownKey,
     RepairKey,
     FuelKey,
     VisorKey,
@@ -68,6 +75,9 @@ enum BindTarget {
     ShiftDownPad,
     ClutchPad,
     HudPad,
+    SignalLeftPad,
+    SignalRightPad,
+    CruisePad,
     RepairPad,
     FuelPad,
     VisorPad,
@@ -82,13 +92,19 @@ enum Slot<'a> {
 }
 
 impl BindTarget {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 31] = [
         Self::MenuKey,
         Self::ShiftUpKey,
         Self::ShiftDownKey,
         Self::ClutchKey,
         Self::ManualKey,
+        Self::ParkKey,
         Self::HudKey,
+        Self::SignalLeftKey,
+        Self::SignalRightKey,
+        Self::CruiseKey,
+        Self::CruiseUpKey,
+        Self::CruiseDownKey,
         Self::RepairKey,
         Self::FuelKey,
         Self::VisorKey,
@@ -100,6 +116,9 @@ impl BindTarget {
         Self::ShiftDownPad,
         Self::ClutchPad,
         Self::HudPad,
+        Self::SignalLeftPad,
+        Self::SignalRightPad,
+        Self::CruisePad,
         Self::RepairPad,
         Self::FuelPad,
         Self::VisorPad,
@@ -114,7 +133,13 @@ impl BindTarget {
             Self::ShiftDownKey | Self::ShiftDownPad => "Shift Down",
             Self::ClutchKey | Self::ClutchPad => "Clutch",
             Self::ManualKey => "Manual / Auto",
+            Self::ParkKey => "Park (Stopped)",
             Self::HudKey | Self::HudPad => "Cycle Speedo",
+            Self::SignalLeftKey | Self::SignalLeftPad => "Left Turn Signal",
+            Self::SignalRightKey | Self::SignalRightPad => "Right Turn Signal",
+            Self::CruiseKey | Self::CruisePad => "Cruise Control",
+            Self::CruiseUpKey => "Cruise Speed +",
+            Self::CruiseDownKey => "Cruise Speed -",
             Self::RepairKey | Self::RepairPad => "Repair Vehicle",
             Self::FuelKey | Self::FuelPad => "Fill Fuel",
             Self::VisorKey | Self::VisorPad => "Sunvisor",
@@ -131,7 +156,13 @@ impl BindTarget {
             Self::ShiftDownKey => Slot::Key(&mut c.manual_key_down),
             Self::ClutchKey => Slot::Key(&mut c.manual_key_clutch),
             Self::ManualKey => Slot::Key(&mut c.manual_key_toggle),
+            Self::ParkKey => Slot::Key(&mut c.manual_key_park),
             Self::HudKey => Slot::Key(&mut c.manual_key_hud_cycle),
+            Self::SignalLeftKey => Slot::Key(&mut c.signal_left_key),
+            Self::SignalRightKey => Slot::Key(&mut c.signal_right_key),
+            Self::CruiseKey => Slot::Key(&mut c.cruise_key),
+            Self::CruiseUpKey => Slot::Key(&mut c.cruise_up_key),
+            Self::CruiseDownKey => Slot::Key(&mut c.cruise_down_key),
             Self::RepairKey => Slot::Key(&mut c.repair_key),
             Self::FuelKey => Slot::Key(&mut c.fuel_key),
             Self::VisorKey => Slot::Key(&mut c.visor_key),
@@ -143,6 +174,9 @@ impl BindTarget {
             Self::ShiftDownPad => Slot::Pad(&mut c.manual_down),
             Self::ClutchPad => Slot::Pad(&mut c.manual_clutch),
             Self::HudPad => Slot::Pad(&mut c.manual_hud_cycle),
+            Self::SignalLeftPad => Slot::Pad(&mut c.signal_left_button),
+            Self::SignalRightPad => Slot::Pad(&mut c.signal_right_button),
+            Self::CruisePad => Slot::Pad(&mut c.cruise_button),
             Self::RepairPad => Slot::Pad(&mut c.repair_button),
             Self::FuelPad => Slot::Pad(&mut c.fuel_button),
             Self::VisorPad => Slot::Pad(&mut c.visor_button),
@@ -436,16 +470,18 @@ enum Tab {
     Seats = 1,
     Mirrors = 2,
     Shifting = 3,
-    Hud = 4,
-    Colors = 5,
-    Controls = 6,
+    Wheel = 4,
+    Hud = 5,
+    Colors = 6,
+    Controls = 7,
 }
 
-const TABS: [Tab; 7] = [
+const TABS: [Tab; 8] = [
     Tab::CamFov,
     Tab::Seats,
     Tab::Mirrors,
     Tab::Shifting,
+    Tab::Wheel,
     Tab::Hud,
     Tab::Colors,
     Tab::Controls,
@@ -458,6 +494,7 @@ impl Tab {
             Self::Seats => "VEHICLE",
             Self::Mirrors => "MIRRORS",
             Self::Shifting => "SHIFTING",
+            Self::Wheel => "WHEEL",
             Self::Hud => "HUD",
             Self::Colors => "COLORS",
             Self::Controls => "CONTROLS",
@@ -640,6 +677,41 @@ enum ItemId {
     EngineWear,
     EngineWearScale,
     EngineStall,
+    LaunchControl,
+    ExhaustPops,
+    JakeBrake,
+    JakeBrakeStrength,
+    KbSoftThrottle,
+    KbSoftThrottleCap,
+    PadSoftThrottle,
+    PadSoftThrottleCap,
+    // WHEEL
+    WheelStatusRow,
+    WheelEnabled,
+    WheelSteerDirect,
+    WheelCabinAnim,
+    WheelRangeDeg,
+    WheelSteerLinearity,
+    WheelSteerDeadzone,
+    WheelPedalDeadzone,
+    WheelGearModeRow,
+    WheelRequireClutch,
+    WheelClutchThreshold,
+    WheelFfbEnabled,
+    WheelFfbInvert,
+    WheelFfbGain,
+    WheelFfbSpring,
+    WheelFfbDamper,
+    WheelFfbRoad,
+    WheelFfbEngine,
+    WheelFfbImpact,
+    WheelInvertSteer,
+    WheelInvertGas,
+    WheelInvertBrake,
+    WheelInvertClutch,
+    WheelInvertHandbrake,
+    WheelBind(WheelBindTarget),
+    ResetWheel,
     // HUD
     SpeedoLayout,
     SpeedoUnits,
@@ -731,6 +803,16 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(StartInManual),
             Item(ShiftInputMode),
             Item(BrakeToReverse),
+            Header("DRIVING ASSISTS & EXHAUST"),
+            Item(LaunchControl),
+            Item(ExhaustPops),
+            Item(JakeBrake),
+            Item(JakeBrakeStrength),
+            Header("SOFT THROTTLE"),
+            Item(KbSoftThrottle),
+            Item(KbSoftThrottleCap),
+            Item(PadSoftThrottle),
+            Item(PadSoftThrottleCap),
             Header("CLUTCH & SHIFT FEEL"),
             Item(IdleCreep),
             Item(CreepStrength),
@@ -742,6 +824,60 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(EngineWear),
             Item(EngineWearScale),
             Item(EngineStall),
+        ],
+        Tab::Wheel => vec![
+            Header("WHEEL & PEDALS"),
+            Item(WheelStatusRow),
+            Item(WheelEnabled),
+            Item(WheelSteerDirect),
+            Item(WheelCabinAnim),
+            Item(WheelRangeDeg),
+            Item(WheelSteerLinearity),
+            Item(WheelSteerDeadzone),
+            Item(WheelPedalDeadzone),
+            Item(WheelGearModeRow),
+            Item(WheelRequireClutch),
+            Item(WheelClutchThreshold),
+            Header("FORCE FEEDBACK (FFB)"),
+            Item(WheelFfbEnabled),
+            Item(WheelFfbInvert),
+            Item(WheelFfbGain),
+            Item(WheelFfbSpring),
+            Item(WheelFfbDamper),
+            Item(WheelFfbRoad),
+            Item(WheelFfbEngine),
+            Item(WheelFfbImpact),
+            Header("AXIS BINDINGS & INVERT"),
+            Item(WheelBind(WheelBindTarget::AxisSteer)),
+            Item(WheelInvertSteer),
+            Item(WheelBind(WheelBindTarget::AxisGas)),
+            Item(WheelInvertGas),
+            Item(WheelBind(WheelBindTarget::AxisBrake)),
+            Item(WheelInvertBrake),
+            Item(WheelBind(WheelBindTarget::AxisClutch)),
+            Item(WheelInvertClutch),
+            Item(WheelBind(WheelBindTarget::AxisHandbrake)),
+            Item(WheelInvertHandbrake),
+            Header("WHEEL BUTTONS"),
+            Item(WheelBind(WheelBindTarget::BtnPaddleUp)),
+            Item(WheelBind(WheelBindTarget::BtnPaddleDown)),
+            Item(WheelBind(WheelBindTarget::BtnHandbrake)),
+            Item(WheelBind(WheelBindTarget::BtnSignalLeft)),
+            Item(WheelBind(WheelBindTarget::BtnSignalRight)),
+            Item(WheelBind(WheelBindTarget::BtnHazards)),
+            Item(WheelBind(WheelBindTarget::BtnCruise)),
+            Item(WheelBind(WheelBindTarget::BtnHorn)),
+            Item(WheelBind(WheelBindTarget::BtnLookBack)),
+            Header("H-SHIFTER GATES"),
+            Item(WheelBind(WheelBindTarget::ShifterR)),
+            Item(WheelBind(WheelBindTarget::Shifter1)),
+            Item(WheelBind(WheelBindTarget::Shifter2)),
+            Item(WheelBind(WheelBindTarget::Shifter3)),
+            Item(WheelBind(WheelBindTarget::Shifter4)),
+            Item(WheelBind(WheelBindTarget::Shifter5)),
+            Item(WheelBind(WheelBindTarget::Shifter6)),
+            Header("RESET"),
+            Item(ResetWheel),
         ],
         Tab::Hud => vec![
             Header("SPEEDOMETER"),
@@ -1158,6 +1294,7 @@ impl MenuState {
     }
 
     fn select_tab(&mut self, tab: Tab) {
+        wheel::cancel_bind_capture();
         self.tab = tab;
         self.rgb_open = None;
         self.dragging_row = None;
@@ -1354,6 +1491,7 @@ pub fn toggle() {
 
 pub fn close_if_open() {
     if OPEN.swap(false, Relaxed) {
+        wheel::cancel_bind_capture();
         AIM_MODE.store(AIM_NONE, Relaxed);
         crate::platform_input::set_overlay_focus(false);
         let (should_save, should_save_mirrors) = {
@@ -1390,6 +1528,10 @@ fn step_nav(
     now: Instant,
 ) -> bool {
     if back {
+        if wheel::active_bind_target().is_some() {
+            wheel::cancel_bind_capture();
+            return false;
+        }
         if st.rgb_open.is_some() {
             st.rgb_open = None;
             st.ensure_selected_visible();
@@ -1965,6 +2107,20 @@ fn is_slider_item(id: ItemId) -> bool {
         | ThrottleCutTime
         | OverRevGuard
         | EngineWearScale
+        | JakeBrakeStrength
+        | KbSoftThrottleCap
+        | PadSoftThrottleCap
+        | WheelRangeDeg
+        | WheelSteerLinearity
+        | WheelSteerDeadzone
+        | WheelPedalDeadzone
+        | WheelClutchThreshold
+        | WheelFfbGain
+        | WheelFfbSpring
+        | WheelFfbDamper
+        | WheelFfbRoad
+        | WheelFfbEngine
+        | WheelFfbImpact
         | SpeedoScale
         | SpeedoOpacity
         | SpeedoX
@@ -2074,6 +2230,76 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         EngineWearScale => {
             let v = (((0.1 + f * 4.9) * 10.0).round() / 10.0).clamp(0.1, 5.0);
             config::update_live(|c| c.manual_engine_damage_scale = v, false);
+            cfg_dirty = true;
+        }
+        JakeBrakeStrength => {
+            let v = ((0.2 + f * 1.8) * 20.0).round() / 20.0;
+            config::update_live(|c| c.jake_brake_strength = v.clamp(0.2, 2.0), false);
+            cfg_dirty = true;
+        }
+        KbSoftThrottleCap => {
+            let v = ((0.15 + f * 0.75) * 20.0).round() / 20.0;
+            config::update_live(|c| c.kb_soft_throttle_cap = v.clamp(0.15, 0.90), false);
+            cfg_dirty = true;
+        }
+        PadSoftThrottleCap => {
+            let v = ((0.15 + f * 0.75) * 20.0).round() / 20.0;
+            config::update_live(|c| c.pad_soft_throttle_cap = v.clamp(0.15, 0.90), false);
+            cfg_dirty = true;
+        }
+        WheelRangeDeg => {
+            let v = (((180.0 + f * 900.0) / 30.0).round() * 30.0).clamp(180.0, 1080.0);
+            config::update_live(|c| c.wheel.wheel_range_deg = v, false);
+            cfg_dirty = true;
+        }
+        WheelSteerLinearity => {
+            let v = ((0.5 + f * 1.5) * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.steer_linearity = v.clamp(0.5, 2.0), false);
+            cfg_dirty = true;
+        }
+        WheelSteerDeadzone => {
+            let v = ((f * 0.20) * 100.0).round() / 100.0;
+            config::update_live(|c| c.wheel.steer_deadzone = v.clamp(0.0, 0.20), false);
+            cfg_dirty = true;
+        }
+        WheelPedalDeadzone => {
+            let v = ((f * 0.20) * 100.0).round() / 100.0;
+            config::update_live(|c| c.wheel.pedal_deadzone = v.clamp(0.0, 0.20), false);
+            cfg_dirty = true;
+        }
+        WheelClutchThreshold => {
+            let v = ((0.15 + f * 0.80) * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.clutch_threshold = v.clamp(0.15, 0.95), false);
+            cfg_dirty = true;
+        }
+        WheelFfbGain => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_gain = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbSpring => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_spring = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbDamper => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_damper = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbRoad => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_road = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbEngine => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_engine = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbImpact => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_impact = v.clamp(0.0, 1.0), false);
             cfg_dirty = true;
         }
         BaseExposure => {
@@ -2574,6 +2800,297 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
         EngineStall => {
             config::update_live(|c| c.manual_stall_engine = !c.manual_stall_engine, false);
             cfg_dirty = true;
+        }
+        LaunchControl => {
+            config::update_live(
+                |c| {
+                    c.launch_control = if step_dir >= 0 {
+                        c.launch_control.next_cycle()
+                    } else {
+                        c.launch_control.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ExhaustPops => {
+            config::update_live(
+                |c| {
+                    c.exhaust_pops = if step_dir >= 0 {
+                        c.exhaust_pops.next_cycle()
+                    } else {
+                        c.exhaust_pops.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        JakeBrake => {
+            config::update_live(
+                |c| {
+                    c.jake_brake = if step_dir >= 0 {
+                        c.jake_brake.next_cycle()
+                    } else {
+                        c.jake_brake.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        JakeBrakeStrength if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.jake_brake_strength =
+                        (((c.jake_brake_strength + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.2, 2.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        KbSoftThrottle => {
+            config::update_live(|c| c.kb_soft_throttle = !c.kb_soft_throttle, false);
+            cfg_dirty = true;
+        }
+        KbSoftThrottleCap if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.kb_soft_throttle_cap =
+                        (((c.kb_soft_throttle_cap + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.15, 0.90);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        PadSoftThrottle => {
+            config::update_live(
+                |c| {
+                    c.pad_soft_throttle = if step_dir >= 0 {
+                        c.pad_soft_throttle.next_cycle()
+                    } else {
+                        c.pad_soft_throttle.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        PadSoftThrottleCap if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.pad_soft_throttle_cap =
+                        (((c.pad_soft_throttle_cap + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.15, 0.90);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+
+        // ---- WHEEL ----
+        WheelEnabled => {
+            config::update_live(|c| c.wheel.enabled = !c.wheel.enabled, false);
+            cfg_dirty = true;
+        }
+        WheelSteerDirect => {
+            config::update_live(|c| c.wheel.steer_direct = !c.wheel.steer_direct, false);
+            cfg_dirty = true;
+        }
+        WheelCabinAnim => {
+            config::update_live(
+                |c| c.wheel.cabin_wheel_anim = !c.wheel.cabin_wheel_anim,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelRangeDeg if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.wheel_range_deg =
+                        (c.wheel.wheel_range_deg + dir as f32 * 30.0).clamp(180.0, 1080.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelSteerLinearity if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.steer_linearity =
+                        (((c.wheel.steer_linearity + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.5, 2.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelSteerDeadzone if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.steer_deadzone =
+                        (((c.wheel.steer_deadzone + dir as f32 * 0.01) * 100.0).round() / 100.0)
+                            .clamp(0.0, 0.20);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelPedalDeadzone if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.pedal_deadzone =
+                        (((c.wheel.pedal_deadzone + dir as f32 * 0.01) * 100.0).round() / 100.0)
+                            .clamp(0.0, 0.20);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelGearModeRow => {
+            config::update_live(
+                |c| {
+                    c.wheel.gear_mode = if step_dir >= 0 {
+                        c.wheel.gear_mode.next_cycle()
+                    } else {
+                        c.wheel.gear_mode.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelRequireClutch => {
+            config::update_live(|c| c.wheel.require_clutch = !c.wheel.require_clutch, false);
+            cfg_dirty = true;
+        }
+        WheelClutchThreshold if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.clutch_threshold =
+                        (((c.wheel.clutch_threshold + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.15, 0.95);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbEnabled => {
+            config::update_live(|c| c.wheel.ffb_enabled = !c.wheel.ffb_enabled, false);
+            cfg_dirty = true;
+        }
+        WheelFfbInvert => {
+            config::update_live(|c| c.wheel.ffb_invert = !c.wheel.ffb_invert, false);
+            cfg_dirty = true;
+        }
+        WheelFfbGain if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_gain = (((c.wheel.ffb_gain + dir as f32 * 0.05) * 20.0).round()
+                        / 20.0)
+                        .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbSpring if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_spring =
+                        (((c.wheel.ffb_spring + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbDamper if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_damper =
+                        (((c.wheel.ffb_damper + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbRoad if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_road = (((c.wheel.ffb_road + dir as f32 * 0.05) * 20.0).round()
+                        / 20.0)
+                        .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbEngine if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_engine =
+                        (((c.wheel.ffb_engine + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelFfbImpact if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_impact =
+                        (((c.wheel.ffb_impact + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelInvertSteer => {
+            config::update_live(|c| c.wheel.invert_steer = !c.wheel.invert_steer, false);
+            cfg_dirty = true;
+        }
+        WheelInvertGas => {
+            config::update_live(|c| c.wheel.invert_gas = !c.wheel.invert_gas, false);
+            cfg_dirty = true;
+        }
+        WheelInvertBrake => {
+            config::update_live(|c| c.wheel.invert_brake = !c.wheel.invert_brake, false);
+            cfg_dirty = true;
+        }
+        WheelInvertClutch => {
+            config::update_live(|c| c.wheel.invert_clutch = !c.wheel.invert_clutch, false);
+            cfg_dirty = true;
+        }
+        WheelInvertHandbrake => {
+            config::update_live(
+                |c| c.wheel.invert_handbrake = !c.wheel.invert_handbrake,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelBind(target) => {
+            if confirm && dir == 0 {
+                if wheel::active_bind_target() == Some(target) {
+                    wheel::cancel_bind_capture();
+                } else {
+                    wheel::start_bind_capture(target);
+                }
+            } else if dir != 0 {
+                wheel::cancel_bind_capture();
+                config::update_live(|c| step_wheel_bind(&mut c.wheel, target, dir), false);
+                cfg_dirty = true;
+            }
+        }
+        ResetWheel if confirm => {
+            wheel::cancel_bind_capture();
+            config::update_live(|c| c.wheel = WheelConfig::default(), true);
         }
 
         // ---- HUD ----
@@ -3546,6 +4063,248 @@ fn build_rows(
                 cfg.manual_stall_engine,
                 !cfg.manual_enabled,
             ),
+            LaunchControl => RowRender::item(
+                "Launch Control (2-Step)",
+                format!("< {} >", cfg.launch_control.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            ExhaustPops => RowRender::item(
+                "Exhaust Pops",
+                format!("< {} >", cfg.exhaust_pops.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            JakeBrake => RowRender::item(
+                "Jake Brake",
+                format!("< {} >", cfg.jake_brake.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            JakeBrakeStrength => RowRender::slider(
+                "Jake Brake Strength",
+                format!("{:.2}x", cfg.jake_brake_strength),
+                (cfg.jake_brake_strength - 0.2) / 1.8,
+                [1.0, 0.72, 0.22, 0.95],
+                cfg.jake_brake == crate::drivetrain::JakeBrakeMode::Off,
+            ),
+            KbSoftThrottle => RowRender::toggle(
+                "KB Soft Throttle (2x W = 100%)",
+                cfg.kb_soft_throttle,
+                false,
+            ),
+            KbSoftThrottleCap => RowRender::slider(
+                "KB Soft Throttle Cap",
+                format!("{}%", (cfg.kb_soft_throttle_cap * 100.0).round() as u32),
+                (cfg.kb_soft_throttle_cap - 0.15) / 0.75,
+                [0.40, 0.80, 1.0, 0.95],
+                !cfg.kb_soft_throttle,
+            ),
+            PadSoftThrottle => RowRender::item(
+                "Gamepad Soft Throttle",
+                format!("< {} >", cfg.pad_soft_throttle.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            PadSoftThrottleCap => RowRender::slider(
+                "Gamepad Soft Cap",
+                format!("{}%", (cfg.pad_soft_throttle_cap * 100.0).round() as u32),
+                (cfg.pad_soft_throttle_cap - 0.15) / 0.75,
+                [0.40, 0.80, 1.0, 0.95],
+                cfg.pad_soft_throttle != crate::drivetrain::PadSoftThrottleMode::Cap,
+            ),
+
+            // ---- WHEEL ----
+            WheelStatusRow => {
+                let ws = wheel::status();
+                let (val, tone) = if !cfg.wheel.enabled {
+                    ("Disabled (enable below)".to_owned(), ValueTone::Muted)
+                } else if ws.connected {
+                    let ffb_tag = if ws.ffb_capable { "FFB" } else { "No FFB" };
+                    let aux_tag = if ws.aux_count > 0 {
+                        format!(" +{}", ws.aux_count)
+                    } else {
+                        String::new()
+                    };
+                    (
+                        format!(
+                            "{}{aux_tag} [{ffb_tag}] S:{:+.0}% G:{:.0}% B:{:.0}% C:{:.0}%",
+                            ws.device_name,
+                            ws.steer * 100.0,
+                            ws.gas * 100.0,
+                            ws.brake * 100.0,
+                            ws.clutch * 100.0
+                        ),
+                        ValueTone::On,
+                    )
+                } else {
+                    ("Searching for wheel...".to_owned(), ValueTone::Off)
+                };
+                RowRender::item("Device Status", val, tone, false)
+            }
+            WheelEnabled => RowRender::toggle("Enable Wheel / Pedals", cfg.wheel.enabled, false),
+            WheelSteerDirect => RowRender::toggle(
+                "1:1 Direct Steering",
+                cfg.wheel.steer_direct,
+                !cfg.wheel.enabled,
+            ),
+            WheelCabinAnim => RowRender::toggle(
+                "Cabin Wheel Sync",
+                cfg.wheel.cabin_wheel_anim,
+                !cfg.wheel.enabled,
+            ),
+            WheelRangeDeg => RowRender::slider(
+                "Wheel Rotation Range",
+                format!("{:.0} deg", cfg.wheel.wheel_range_deg),
+                (cfg.wheel.wheel_range_deg - 180.0) / 900.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelSteerLinearity => RowRender::slider(
+                "Steering Linearity",
+                format!("{:.2}", cfg.wheel.steer_linearity),
+                (cfg.wheel.steer_linearity - 0.5) / 1.5,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelSteerDeadzone => RowRender::slider(
+                "Steering Deadzone",
+                format!("{}%", (cfg.wheel.steer_deadzone * 100.0).round() as u32),
+                cfg.wheel.steer_deadzone / 0.20,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelPedalDeadzone => RowRender::slider(
+                "Pedal Deadzone",
+                format!("{}%", (cfg.wheel.pedal_deadzone * 100.0).round() as u32),
+                cfg.wheel.pedal_deadzone / 0.20,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelGearModeRow => RowRender::item(
+                "Shifter Mode",
+                format!("< {} >", cfg.wheel.gear_mode.display_name()),
+                ValueTone::Normal,
+                !cfg.wheel.enabled,
+            ),
+            WheelRequireClutch => RowRender::toggle(
+                "H-Shifter Require Clutch",
+                cfg.wheel.require_clutch,
+                !cfg.wheel.enabled,
+            ),
+            WheelClutchThreshold => RowRender::slider(
+                "Clutch Bite Point",
+                format!("{}%", (cfg.wheel.clutch_threshold * 100.0).round() as u32),
+                (cfg.wheel.clutch_threshold - 0.15) / 0.80,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelFfbEnabled => RowRender::toggle(
+                "Force Feedback (FFB)",
+                cfg.wheel.ffb_enabled,
+                !cfg.wheel.enabled,
+            ),
+            WheelFfbInvert => RowRender::toggle(
+                "Invert FFB Direction",
+                cfg.wheel.ffb_invert,
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbGain => RowRender::slider(
+                "FFB Master Gain",
+                format!("{}%", (cfg.wheel.ffb_gain * 100.0).round() as u32),
+                cfg.wheel.ffb_gain,
+                [0.25, 0.85, 0.55, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbSpring => RowRender::slider(
+                "FFB Aligning / Centering",
+                format!("{}%", (cfg.wheel.ffb_spring * 100.0).round() as u32),
+                cfg.wheel.ffb_spring,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbDamper => RowRender::slider(
+                "FFB Damping / Weight",
+                format!("{}%", (cfg.wheel.ffb_damper * 100.0).round() as u32),
+                cfg.wheel.ffb_damper,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbRoad => RowRender::slider(
+                "FFB Road / Offroad / Flat",
+                format!("{}%", (cfg.wheel.ffb_road * 100.0).round() as u32),
+                cfg.wheel.ffb_road,
+                [1.0, 0.72, 0.25, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbEngine => RowRender::slider(
+                "FFB Engine / Shift / ABS",
+                format!("{}%", (cfg.wheel.ffb_engine * 100.0).round() as u32),
+                cfg.wheel.ffb_engine,
+                [1.0, 0.55, 0.25, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelFfbImpact => RowRender::slider(
+                "FFB Crash Impacts",
+                format!("{}%", (cfg.wheel.ffb_impact * 100.0).round() as u32),
+                cfg.wheel.ffb_impact,
+                [0.95, 0.35, 0.30, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            WheelInvertSteer => RowRender::toggle(
+                "  Invert Steering",
+                cfg.wheel.invert_steer,
+                !cfg.wheel.enabled,
+            ),
+            WheelInvertGas => RowRender::toggle(
+                "  Invert Gas Pedal",
+                cfg.wheel.invert_gas,
+                !cfg.wheel.enabled,
+            ),
+            WheelInvertBrake => RowRender::toggle(
+                "  Invert Brake Pedal",
+                cfg.wheel.invert_brake,
+                !cfg.wheel.enabled,
+            ),
+            WheelInvertClutch => RowRender::toggle(
+                "  Invert Clutch Pedal",
+                cfg.wheel.invert_clutch,
+                !cfg.wheel.enabled,
+            ),
+            WheelInvertHandbrake => RowRender::toggle(
+                "  Invert Handbrake Axis",
+                cfg.wheel.invert_handbrake,
+                !cfg.wheel.enabled,
+            ),
+            WheelBind(target) => {
+                let capturing = wheel::active_bind_target() == Some(target);
+                let val = if capturing {
+                    if target.is_axis() {
+                        "Move axis... (Esc cancel)".to_owned()
+                    } else {
+                        "Press button... (Esc cancel)".to_owned()
+                    }
+                } else {
+                    format_wheel_bind(&cfg.wheel, target)
+                };
+                let tone = if capturing {
+                    ValueTone::Accent
+                } else if val == "< OFF >" {
+                    ValueTone::Off
+                } else {
+                    ValueTone::Normal
+                };
+                RowRender {
+                    highlight: capturing,
+                    ..RowRender::item(wheel_bind_label(target), val, tone, !cfg.wheel.enabled)
+                }
+            }
+            ResetWheel => RowRender::item(
+                "Reset Wheel Defaults",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
 
             // ---- HUD ----
             SpeedoLayout => RowRender::item(
@@ -3864,6 +4623,14 @@ pub fn draw(ov: &Overlay, _base: usize) {
         close_if_open();
         return;
     }
+    // Apply any completed live wheel axis/button/shifter bind capture immediately.
+    if let Some((target, captured)) = wheel::take_captured_bind() {
+        config::update_live(
+            |c| apply_captured_wheel_bind(&mut c.wheel, target, captured),
+            true,
+        );
+    }
+
     // Refresh auto-lapsing input block on PengVIn so no keys/mouse/pad leak to the game.
     crate::platform_input::keep_overlay_blocked();
 
@@ -4646,6 +5413,113 @@ pub fn draw(ov: &Overlay, _base: usize) {
     }
 }
 
+fn wheel_bind_label(target: WheelBindTarget) -> &'static str {
+    use WheelBindTarget::*;
+    match target {
+        AxisSteer => "Steering Axis",
+        AxisGas => "Gas Pedal Axis",
+        AxisBrake => "Brake Pedal Axis",
+        AxisClutch => "Clutch Pedal Axis",
+        AxisHandbrake => "Handbrake Axis",
+        BtnPaddleUp => "Paddle Shift Up",
+        BtnPaddleDown => "Paddle Shift Down",
+        BtnHandbrake => "Handbrake Button",
+        BtnSignalLeft => "Left Turn Signal",
+        BtnSignalRight => "Right Turn Signal",
+        BtnHazards => "Hazard Lights",
+        BtnCruise => "Cruise Control",
+        BtnHorn => "Horn",
+        BtnLookBack => "Look Back",
+        ShifterR => "H-Shifter Reverse (R)",
+        Shifter1 => "H-Shifter Gear 1",
+        Shifter2 => "H-Shifter Gear 2",
+        Shifter3 => "H-Shifter Gear 3",
+        Shifter4 => "H-Shifter Gear 4",
+        Shifter5 => "H-Shifter Gear 5",
+        Shifter6 => "H-Shifter Gear 6",
+    }
+}
+
+fn wheel_axis_slot(w: &mut WheelConfig, target: WheelBindTarget) -> Option<&mut i8> {
+    use WheelBindTarget::*;
+    Some(match target {
+        AxisSteer => &mut w.axis_steer,
+        AxisGas => &mut w.axis_gas,
+        AxisBrake => &mut w.axis_brake,
+        AxisClutch => &mut w.axis_clutch,
+        AxisHandbrake => &mut w.axis_handbrake,
+        _ => return None,
+    })
+}
+
+fn wheel_btn_slot(w: &mut WheelConfig, target: WheelBindTarget) -> Option<&mut u8> {
+    use WheelBindTarget::*;
+    Some(match target {
+        BtnPaddleUp => &mut w.btn_paddle_up,
+        BtnPaddleDown => &mut w.btn_paddle_down,
+        BtnHandbrake => &mut w.btn_handbrake,
+        BtnSignalLeft => &mut w.btn_signal_left,
+        BtnSignalRight => &mut w.btn_signal_right,
+        BtnHazards => &mut w.btn_hazards,
+        BtnCruise => &mut w.btn_cruise,
+        BtnHorn => &mut w.btn_horn,
+        BtnLookBack => &mut w.btn_look_back,
+        ShifterR => &mut w.shifter_btns[0],
+        Shifter1 => &mut w.shifter_btns[1],
+        Shifter2 => &mut w.shifter_btns[2],
+        Shifter3 => &mut w.shifter_btns[3],
+        Shifter4 => &mut w.shifter_btns[4],
+        Shifter5 => &mut w.shifter_btns[5],
+        Shifter6 => &mut w.shifter_btns[6],
+        _ => return None,
+    })
+}
+
+fn format_wheel_bind(w: &WheelConfig, target: WheelBindTarget) -> String {
+    let mut copy = *w;
+    if let Some(a) = wheel_axis_slot(&mut copy, target) {
+        if *a < 0 {
+            "< OFF >".to_owned()
+        } else {
+            format!("< {} >", wheel::axis_name(*a))
+        }
+    } else if let Some(b) = wheel_btn_slot(&mut copy, target) {
+        if *b == 0 {
+            "< OFF >".to_owned()
+        } else {
+            format!("< Button {} >", *b)
+        }
+    } else {
+        "< OFF >".to_owned()
+    }
+}
+
+fn step_wheel_bind(w: &mut WheelConfig, target: WheelBindTarget, dir: i32) {
+    if let Some(a) = wheel_axis_slot(w, target) {
+        let cur = i32::from(*a);
+        let next = ((cur + 1 + dir).rem_euclid(9)) - 1;
+        *a = next as i8;
+    } else if let Some(b) = wheel_btn_slot(w, target) {
+        let next = (i32::from(*b) + dir).rem_euclid(33);
+        *b = next as u8;
+    }
+}
+
+fn apply_captured_wheel_bind(w: &mut WheelConfig, target: WheelBindTarget, cap: CapturedBind) {
+    match cap {
+        CapturedBind::Axis(idx) => {
+            if let Some(slot) = wheel_axis_slot(w, target) {
+                *slot = idx;
+            }
+        }
+        CapturedBind::Button(btn) => {
+            if let Some(slot) = wheel_btn_slot(w, target) {
+                *slot = btn;
+            }
+        }
+    }
+}
+
 fn item_description(id: ItemId) -> &'static str {
     use ItemId::*;
     match id {
@@ -4714,6 +5588,47 @@ fn item_description(id: ItemId) -> &'static str {
         EngineWear => "Redlining and bad downshifts wear engine health (clamped at 10%).",
         EngineWearScale => "Multiplier for how quickly engine wear builds up.",
         EngineStall => "Lugging the engine in 2nd gear or higher can stall the car.",
+        LaunchControl => "2-step launch control: hold brake/clutch + gas while stopped in 1st.",
+        ExhaustPops => "Triggers exhaust crackles & pops on lift-off, upshifts, and 2-step.",
+        JakeBrake => "Diesel/engine compression brake when coasting off gas + exhaust rumble.",
+        JakeBrakeStrength => "Deceleration strength multiplier for the Jake Brake.",
+        KbSoftThrottle => "Single W hold caps gas for smooth cruising; double-tap W gives 100%.",
+        KbSoftThrottleCap => "Throttle cap used when holding W once with KB Soft Throttle on.",
+        PadSoftThrottle => "Smooth progressive low-end curve or double-pull cap for Xbox/gamepads.",
+        PadSoftThrottleCap => "Throttle cap used in Gamepad Soft Cap mode (double-pull RT = 100%).",
+        // WHEEL
+        WheelStatusRow => "Shows detected wheel, FFB status, and live steering/pedal readings.",
+        WheelEnabled => "Enables cross-platform steering wheel, pedals, H-shifter, and FFB.",
+        WheelSteerDirect => "1:1 direct road-wheel steering hook (bypasses pad curve & assist).",
+        WheelCabinAnim => "Turns the in-car steering wheel degree-for-degree with your wheel.",
+        WheelRangeDeg => "Your wheel's physical lock-to-lock degrees (e.g. 900 deg for G29/T300).",
+        WheelSteerLinearity => "1.00 = linear steering; >1.0 softens center, <1.0 sharpens center.",
+        WheelSteerDeadzone => "Small center deadzone to prevent wobble on loose wheels.",
+        WheelPedalDeadzone => "Low-end pedal deadzone to eliminate resting sensor noise.",
+        WheelGearModeRow => "Choose Automatic, Paddle Shifters (Sequential), or H-Shifter gates.",
+        WheelRequireClutch => {
+            "Require pressing clutch past bite point before H-shifter gates engage."
+        }
+        WheelClutchThreshold => "How far the clutch pedal must be pressed to disengage drive.",
+        WheelFfbEnabled => {
+            "Enables Force Feedback effects (Linux evdev EV_FF / Windows DirectInput8)."
+        }
+        WheelFfbInvert => "Flip this if your wheel pulls away from center instead of centering.",
+        WheelFfbGain => "Master Force Feedback motor strength ceiling.",
+        WheelFfbSpring => "Self-aligning torque, pneumatic trail, slide & understeer rack feel.",
+        WheelFfbDamper => "Speed-progressive steering weight and low-speed parking scrub.",
+        WheelFfbRoad => "Road bumps, offroad gravel rumble, flat-tyre pull & wobble.",
+        WheelFfbEngine => {
+            "Engine RPM vibration, gear-shift kick, ABS pulse, and jump landing thump."
+        }
+        WheelFfbImpact => "Directional steering jolts from crashes and curb strikes.",
+        WheelInvertSteer | WheelInvertGas | WheelInvertBrake | WheelInvertClutch
+        | WheelInvertHandbrake => "Flips axis direction if the pedal reads 100% when untouched.",
+        WheelBind(t) if t.is_axis() => {
+            "Enter / Click: move wheel or pedal to bind  |  Left/Right: cycle axes."
+        }
+        WheelBind(_) => "Enter / Click: press wheel button or H-shifter gate  |  Left/Right: step.",
+        ResetWheel => "Resets all wheel axes, buttons, H-shifter gates, and FFB to defaults.",
         // HUD
         SpeedoLayout => "Cycles speedometer style: Dial, Forza, NFS, Man6, Gear, or Off.",
         SpeedoUnits => "Speed & odometer display units (MPH, KMH, or OFF).",

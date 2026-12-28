@@ -435,6 +435,126 @@ pub fn draw(ov: &Overlay, base: usize) {
         }
         SpeedoLayout::Off => {}
     }
+    if s.layout != SpeedoLayout::Off {
+        draw_assist_strip(ov, s.units, ui_scale, s.opacity, s.pos_x, s.pos_y);
+    }
+}
+
+/// Compact pill strip above the speedometer showing active turn signals, cruise control speed,
+/// launch control, jake brake, and soft throttle (hidden completely when none are active).
+fn draw_assist_strip(
+    ov: &Overlay,
+    units: SpeedoUnits,
+    ui_scale: f32,
+    opacity: f32,
+    pos_x: f32,
+    pos_y: f32,
+) {
+    let hud = manual_gearbox::assist_hud();
+    if !hud.signal_left
+        && !hud.signal_right
+        && hud.cruise_mps.is_none()
+        && !hud.launch_staged
+        && !hud.launch_active
+        && !hud.jake_active
+        && !hud.soft_throttle
+    {
+        return;
+    }
+
+    let blink = (manual_gearbox::ms() / 420).is_multiple_of(2);
+    let mut badges: Vec<(String, [f32; 4])> = Vec::with_capacity(5);
+    if hud.signal_left {
+        let a = if blink { 0.95 } else { 0.25 };
+        badges.push(("<".to_owned(), [0.22, 0.96, 0.42, a]));
+    }
+    if let Some(mps) = hud.cruise_mps {
+        let spd = (mps * units.per_mps()).round().max(0.0) as u32;
+        badges.push((format!("CC {spd}"), [0.25, 0.85, 1.0, 0.95]));
+    }
+    if hud.launch_staged {
+        badges.push(("LC READY".to_owned(), [1.0, 0.52, 0.18, 0.95]));
+    } else if hud.launch_active {
+        badges.push(("LAUNCH".to_owned(), [1.0, 0.30, 0.22, 0.95]));
+    }
+    if hud.jake_active {
+        badges.push(("JAKE".to_owned(), [1.0, 0.78, 0.22, 0.95]));
+    }
+    if hud.soft_throttle {
+        badges.push(("SOFT".to_owned(), [0.55, 0.82, 1.0, 0.90]));
+    }
+    if hud.signal_right {
+        let a = if blink { 0.95 } else { 0.25 };
+        badges.push((">".to_owned(), [0.22, 0.96, 0.42, a]));
+    }
+
+    let s = ui_scale.clamp(0.5, 2.5);
+    let ts = crate::overlay_menu::text_unit_scale(ov, s);
+    let pill_h = 22.0 * s;
+    let gap = 6.0 * s;
+    let pad_x = 8.0 * s;
+    let font = 12.5 * ts;
+    let mut widths = Vec::with_capacity(badges.len());
+    let mut total_w = 0.0f32;
+    for (i, (txt, _)) in badges.iter().enumerate() {
+        let mut tw = 0.0f32;
+        let mut th = 0.0f32;
+        unsafe { (ov.measure)(ov.ctx, Utf8::new(txt), font, &mut tw, &mut th) };
+        let w = (tw + pad_x * 2.0).max(24.0 * s);
+        widths.push(w);
+        total_w += w;
+        if i > 0 {
+            total_w += gap;
+        }
+    }
+
+    let approx_w = 210.0 * s;
+    let approx_h = 210.0 * s;
+    let (bx, by) = position_rect(ov.width, ov.height, approx_w, approx_h, s, pos_x, pos_y);
+    let mut x = (bx + (approx_w - total_w) * 0.5)
+        .clamp(8.0 * s, (ov.width - total_w - 8.0 * s).max(8.0 * s));
+    let y = (by - pill_h - 6.0 * s).max(8.0 * s);
+    let alpha = opacity.clamp(0.1, 1.0);
+
+    for ((txt, col), w) in badges.into_iter().zip(widths) {
+        unsafe {
+            (ov.rect)(
+                ov.ctx,
+                x,
+                y,
+                w,
+                pill_h,
+                0.05,
+                0.07,
+                0.10,
+                0.78 * alpha,
+                5.0 * s,
+            );
+            (ov.outline)(
+                ov.ctx,
+                x,
+                y,
+                w,
+                pill_h,
+                col[0],
+                col[1],
+                col[2],
+                col[3] * alpha,
+                5.0 * s,
+                1.2 * s,
+            );
+        }
+        draw_text(
+            ov,
+            x + w * 0.5,
+            y + pill_h * 0.5,
+            &txt,
+            font,
+            [col[0], col[1], col[2], col[3] * alpha],
+            1,
+        );
+        x += w + gap;
+    }
 }
 
 fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4], align: i32) {

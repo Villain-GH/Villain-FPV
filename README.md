@@ -62,14 +62,15 @@
 ## What you can do
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
-- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 7 grouped tabs:
+- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 8 grouped tabs:
   - **CAMERA:** first person, **First Person Driving Only**, vehicle entry forward fix, phone focus fix, 1P Base & Speed Exposure (EV), DriveCam toggles, **Camera Motion**, **Look Over Crests & Dips**, shift head jolt, speed/brake FOV, **Gameplay FOV Override**, **Distant LOD Fix (High FOV)**, and all 4 camera FOVs.
   - **VEHICLE:** quick actions (**Repair Current Vehicle**, **Fill Fuel** / **Charge Battery**, **Hazard Lights**, **All Windows**), **Adjust This Vehicle's Camera** (live, saved per model), **Camera Position From** (`This Vehicle` / `Class`), per-class seat defaults (`car`, `bike`, `quad`, `boat`, `aircraft`), and live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`).
   - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors and flip angle.
-  - **SHIFTING:** manual/auto toggle, input mode, hold-brake-to-reverse, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
+  - **SHIFTING:** manual/auto toggle, input mode, hold-brake-to-reverse, **Launch Control (2-Step)**, **Exhaust Pops**, **Jake Brake**, **Keyboard & Gamepad Soft Throttle**, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, smarter per-car engine wear & scale, and opt-in engine stall.
+  - **WHEEL:** cross-platform steering wheel, pedals, H-shifter, and Force Feedback (Linux `evdev`/`EV_FF` + Windows DirectInput8), 1:1 direct steering hook, 1:1 cabin wheel animation sync, live device/pedal monitor, press/move-to-bind for axes, buttons, and H-shifter gates (`R`, `1–6`), and independent FFB tuning sliders (Gain, Aligning/Centering, Damping, Road/Offroad/Flat Tyre, Engine/Shift/ABS/Landing, Crash Impacts).
   - **HUD:** speedometer layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, **Minimap Zoom (Driving & On Foot)**, and Windows HDR paper-white nits.
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
-  - **CONTROLS:** grouped **Keyboard** and **Gamepad** sections, press-to-bind for shifting, clutch, manual/auto, speedometer, overlay, repair, fill fuel, sunvisor, hazards and windows, plus reset.
+  - **CONTROLS:** grouped **Keyboard** and **Gamepad** sections, press-to-bind for shifting, clutch, Park (`P`), turn signals, cruise control, manual/auto, speedometer, overlay, repair, fill fuel, sunvisor, hazards and windows, plus reset.
 
 ### Live First-Person Camera Position (Per Vehicle)
 - **Move your seat while you look:** pick **Adjust This Vehicle's Camera** in the `VEHICLE` tab. The menu collapses to a small bar, then **Left Stick** or **WASD / Arrows** moves the camera left/right and up/down, and `LT`/`RT` or `Q`/`E` moves it back/forward. **Right Stick** and **Mouse Look** stay free.
@@ -150,7 +151,9 @@ Running the Windows version under Proton on Linux? The same `villain_fpv.dll` wo
 | Cycle Speedometer HUD | Hold `D-Pad Down` + `B` (in car) | `0` (in car) |
 | Toggle Manual / Automatic | `B` + `X` together (in car) | `=` |
 | Shift Up / Down (`1st <-> R`) | `B` / `X` | `[` / `]` |
-| Park (`P`) — handbrake + free rev (while stopped) | Hold `X` (~1.2s) · `B` for `1st` / `X` for `R` | Hold `]` (~1.2s) · `[` for `1st` / `]` for `R` |
+| Park (`P`) — handbrake + free rev (while stopped) | Hold `X` (~1.2s) · `B` for `1st` / `X` for `R` | `P` (toggle) or hold `]` (~1.2s) |
+| Left / Right Turn Signals (native auto-cancel) | Hold `D-Pad Down` + `signal_*_button` (off) | `,` / `.` |
+| Cruise Control (toggle / speed +/-) | Auto: `B` x2 · Manual: `LS` (L3) x2 (or custom combo) | `K` / `NUM+` / `NUM-` |
 | Clutch (hold, manual) | `LB` | `-` |
 | Accelerate (fwd & reverse) | `RT` | -- |
 | Brake (all gears) | `LT` | -- |
@@ -210,6 +213,7 @@ Every release is built by GitHub Actions from its tag; `SHA256SUMS.txt` on the r
 ## Credits
 - **First person, speedometer, live settings & colour overlay, gameplay FOV, exposure, phone focus and packaging:** Villain ([Villain-GH](https://github.com/Villain-GH)), GPL-3.0-or-later.
 - **Gated manual transmission (`v0.2.1`):** 0xAuro ([0xAuro/NativeTransmission](https://github.com/0xAuro/NativeTransmission)), MonolithBI ([MonolithBI/Eq-Transmission-control](https://github.com/MonolithBI/Eq-Transmission-control)), and jackonick ([jackonick/Manual-6](https://github.com/jackonick/Manual-6), `b81bb19`), GPL-3.0-or-later.
-- **First-person driving camera (`fp-drivecam` v0.5.3, `07d6ad1`):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
+- **First-person driving camera (`fp-drivecam` v0.6.3):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
+- **Steering wheel 1:1 hooks, cabin wheel animation, tyre telemetry, & FFB design references:** kipavy ([kipavy/gta6-wheel](https://github.com/kipavy/gta6-wheel), GPL-3.0-or-later) and benzobak83 ([benzobak83/GTA6Wheel](https://github.com/benzobak83/GTA6Wheel), MIT).
 
 <p align="right"><a href="#top">Back to top</a></p>

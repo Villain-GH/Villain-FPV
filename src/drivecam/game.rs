@@ -93,6 +93,13 @@ const VEH_COMP_BRAKE: usize = 0x0c;
 const VEH_COMP_TRANSMISSION: usize = 0x10;
 const VEH_COMP_POWERTRAIN: usize = 0x12;
 const VEH_COMP_DRAW: usize = 0x1e;
+const VEH_COMP_DRIVETRAIN: usize = 0x32;
+const DT_OWNER_OFF: u64 = 0x08;
+const DT_WHEEL_COUNT_OFF: u64 = 0x94;
+const DT_SIM_OFF: u64 = 0xc0;
+const SIM_VTABLE_RVA: u64 = 0x061f_a1c0;
+const SIM_GEARBOX_OFF: u64 = 0x30d8;
+const GB_ELECTRIC_OFF: u64 = 0xf5;
 const POWER_FLAGS_OFF: u64 = 0x10;
 const POWER_ENGINE_RUNNING_BIT: u8 = 0x04;
 const POWER_ENGINE_COUNT_OFF: u64 = 0xec;
@@ -851,16 +858,63 @@ unsafe fn bike_peek_scale(veh: u64) -> f32 {
     }
 }
 
-/// Snapshot of the player's current vehicle for transmission logic (pure ECS memory reads).
+/// Snapshot of the player's current vehicle for transmission, assist, and wheel logic.
 #[derive(Clone, Copy, Debug)]
 pub struct PlayerVehInfo {
     pub ptr: u64,
     pub handle: u32,
+    pub veh_type: u32,
     pub is_land_geared: bool,
+    pub is_driver: bool,
+    pub is_motorcycle: bool,
+    pub is_electric: bool,
+    pub is_heavy_truck: bool,
+    pub wheel_count: u32,
     pub armed: bool,
     pub engine_running: bool,
     /// Address the gearbox update should receive for this vehicle, `0` when it has none.
     pub gearbox: u64,
+    /// Vehicle component `0x32` (`O`) for direct 1:1 steering, `0` when unavailable.
+    pub drivetrain_comp: u64,
+    /// Drivetrain physics sim (`S`) for tyre & road FFB telemetry, `0` when unavailable.
+    pub drivetrain_sim: u64,
+}
+
+/// Resolves component `0x32` (`O`), drivetrain sim (`S`), wheel count, and gearbox electric flag.
+unsafe fn resolve_drivetrain(base: usize, veh: u64, veh_handle: u32) -> (u64, u64, u32, bool) {
+    unsafe {
+        let Some((comp, size)) = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_DRIVETRAIN)
+        else {
+            return (0, 0, 0, false);
+        };
+        if size < DT_SIM_OFF + 8 {
+            return (0, 0, 0, false);
+        }
+        let owner = read::<u64>(comp + DT_OWNER_OFF).unwrap_or(0);
+        if (owner & !0xf) != veh {
+            return (0, 0, 0, false);
+        }
+        let wheel_count = read::<u32>(comp + DT_WHEEL_COUNT_OFF)
+            .filter(|&n| n <= 16)
+            .unwrap_or(0);
+        let sim = read::<u64>(comp + DT_SIM_OFF)
+            .filter(|&p| ptr_ok(p) && (p & 7) == 0)
+            .unwrap_or(0);
+        let valid_sim = if sim != 0 && read::<u64>(sim) == Some((base as u64) + SIM_VTABLE_RVA) {
+            sim
+        } else {
+            0
+        };
+        let electric = if valid_sim != 0 {
+            read::<u64>(valid_sim + SIM_GEARBOX_OFF)
+                .filter(|&gb| ptr_ok(gb) && (gb & 7) == 0)
+                .and_then(|gb| read::<u8>(gb + GB_ELECTRIC_OFF))
+                == Some(1)
+        } else {
+            false
+        };
+        (comp, valid_sim, wheel_count, electric)
+    }
 }
 
 /// Reads the player's current vehicle directly from ECS memory (works in both 1st and 3rd person,
@@ -884,19 +938,42 @@ pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
                 | VEH_TYPE_BOAT
                 | VEH_TYPE_KAYAK
         );
+        let is_motorcycle = vt == VEH_TYPE_BIKE;
+        let is_driver = veh_controls::is_driver(base, veh_handle, ped_handle);
         let armed = ped_is_armed(base, ped_handle);
         let engine_running = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_POWERTRAIN)
             .and_then(|(power, _)| read::<u8>(power + POWER_FLAGS_OFF))
             .is_none_or(|flags| flags & POWER_ENGINE_RUNNING_BIT != 0);
         let gearbox = comp_with_size(base, &VEH_COMPS, veh_handle, VEH_COMP_TRANSMISSION)
             .map_or(0, |(trans, _)| trans + TRANS_GEARBOX_OFF);
+        let (drivetrain_comp, drivetrain_sim, wheel_count, gb_electric) =
+            resolve_drivetrain(base, veh, veh_handle);
+        let is_electric = gb_electric || veh_controls::is_electric(base, veh_handle);
+        // Heavy truck / diesel rig heuristic: 6+ wheels or long chassis bound (>= 5.6 m) on a car-type vehicle.
+        let long_chassis = vt == 0
+            && composite_bound(veh)
+                .and_then(|b| {
+                    let hi = read_vec3(b + PH_BOUND_MAX_OFF)?;
+                    let lo = read_vec3(b + PH_BOUND_MIN_OFF)?;
+                    (hi.is_finite() && lo.is_finite()).then_some(hi.y - lo.y)
+                })
+                .is_some_and(|len| len >= 5.6);
+        let is_heavy_truck = vt == 0 && !is_electric && (wheel_count >= 6 || long_chassis);
         Some(PlayerVehInfo {
             ptr: veh,
             handle: veh_handle,
+            veh_type: vt,
             is_land_geared,
+            is_driver,
+            is_motorcycle,
+            is_electric,
+            is_heavy_truck,
+            wheel_count,
             armed,
             engine_running,
             gearbox,
+            drivetrain_comp,
+            drivetrain_sim,
         })
     }
 }
@@ -938,6 +1015,46 @@ pub mod veh_controls {
     const SET_LIGHT_PRO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
     const HAZARD_LIGHT_KEY_RVA: usize = 0x0670_0b80;
     const HAZARD_LIGHT: u32 = 0x4549_7c0d;
+    const LEFT_LIGHT_KEY_RVA: usize = 0x0670_0b84;
+    const LEFT_LIGHT: u32 = 0xe91d_4563;
+    const RIGHT_LIGHT_KEY_RVA: usize = 0x066c_ea30;
+    const RIGHT_LIGHT: u32 = 0xf9c8_d7fc;
+
+    const SEAT_COMP_RVA: usize = 0x04eb_3780;
+    const SEAT_COMP_PRO: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
+
+    const ELECTRIC_CHECK_RVA: usize = 0x0057_5280;
+    const ELECTRIC_CHECK_PRO: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+
+    const CTRL_COMP_RVA: usize = 0x04ec_2d10;
+    const CTRL_COMP_PRO: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+    const PEDAL_WRITE_RVA: usize = 0x0529_9a50;
+    const PEDAL_WRITE_PRO: [u8; 8] = [0x48, 0x83, 0xec, 0x38, 0x8b, 0x44, 0x24, 0x60];
+    const PEDAL_GAS_KEY: u64 = 0xEA01_51DC;
+    const PEDAL_BRAKE_KEY: u64 = 0x0E83_633C;
+
+    const AUDIO_COMP_RVA: usize = 0x0506_c3d0;
+    const AUDIO_COMP_PRO: [u8; 5] = [0xe9, 0x4b, 0x6d, 0xd6, 0xff];
+    const AUDIO_ENTITY_RVA: usize = 0x007a_0c50;
+    const AUDIO_ENTITY_PRO: [u8; 8] = [0x48, 0x83, 0xec, 0x28, 0x48, 0x85, 0xc9, 0x75];
+    const EXHAUST_EVENT_RVA: usize = 0x0084_07b0;
+    const EXHAUST_EVENT_PRO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
+    const AUDIO_INIT_RVA: usize = 0x052b_3070;
+    const AUDIO_INIT_PRO: [u8; 8] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0xc5, 0xfa];
+    const AUDIO_APPEND_RVA: usize = 0x0544_b920;
+    const AUDIO_APPEND_PRO: [u8; 8] = [0xc5, 0xf9, 0x7e, 0xd0, 0x25, 0xff, 0xff, 0xff];
+    const AUDIO_DTOR_RVA: usize = 0x04de_1380;
+    const AUDIO_DTOR_PRO: [u8; 5] = [0xe9, 0x0b, 0x00, 0x00, 0x00];
+    const AUDIO_PARAM_INTENSITY_KEY: u32 = 0xefcd_993d;
+    const AUDIO_ENGINE_OFF: u64 = 0x68;
+    const AUDIO_PARAMS_DTOR_OFF: usize = 0x37a;
+
+    /// Native exhaust lift/burble event hash (used for exhaust pops and jake brake rumble).
+    pub const EXHAUST_LIFT_HASH: u32 = 0xd09a_e492;
+    /// Native exhaust overrun crackle event hash.
+    pub const EXHAUST_CRACKLE_HASH: u32 = 0xf57e_41c7;
+    /// Native exhaust backfire pop hash.
+    pub const EXHAUST_POP_HASH: u32 = 0x5f6b_9093;
 
     const SET_BRAKE_LIGHTS_RVA: usize = 0x05a1_7c00;
     const SET_BRAKE_LIGHTS_PRO: [u8; 8] = [0x53, 0x48, 0x81, 0xec, 0x10, 0x01, 0x00, 0x00];
@@ -990,6 +1107,11 @@ pub mod veh_controls {
         handbrake: bool,
         brake_lights: bool,
         hazards: bool,
+        indicators: bool,
+        seat: bool,
+        electric: bool,
+        pedal_write: bool,
+        exhaust_audio: bool,
         engine_on: bool,
         engine_health: bool,
         veh_fix: bool,
@@ -1022,8 +1144,15 @@ pub mod veh_controls {
         crate::read_mem::<[u8; 8]>(base + rva) == Some(pro)
     }
 
+    fn check5(base: usize, rva: usize, pro: [u8; 5]) -> bool {
+        crate::read_mem::<[u8; 5]>(base + rva) == Some(pro)
+    }
+
     fn verified(base: usize) -> &'static Verified {
         VERIFIED.get_or_init(|| {
+            let lights_core = check(base, LIGHT_COMP_RVA, LIGHT_COMP_PRO)
+                && check(base, GET_LIGHT_RVA, GET_LIGHT_PRO)
+                && check(base, SET_LIGHT_RVA, SET_LIGHT_PRO);
             let v = Verified {
                 brake: check(base, SET_BRAKE_RVA, SET_BRAKE_PRO),
                 handbrake: check(base, SET_HANDBRAKE_RVA, SET_HANDBRAKE_PRO),
@@ -1042,14 +1171,25 @@ pub mod veh_controls {
                 density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
                 detail: check(base, SET_DETAIL_RVA, SET_DETAIL_PRO),
                 fuel: check(base, FILL_TANKS_RVA, FILL_TANKS_PRO),
-                hazards: check(base, LIGHT_COMP_RVA, LIGHT_COMP_PRO)
-                    && check(base, GET_LIGHT_RVA, GET_LIGHT_PRO)
-                    && check(base, SET_LIGHT_RVA, SET_LIGHT_PRO)
+                hazards: lights_core
                     && crate::read_mem::<u32>(base + HAZARD_LIGHT_KEY_RVA)
                         == Some(HAZARD_LIGHT),
+                indicators: lights_core
+                    && crate::read_mem::<u32>(base + LEFT_LIGHT_KEY_RVA) == Some(LEFT_LIGHT)
+                    && crate::read_mem::<u32>(base + RIGHT_LIGHT_KEY_RVA) == Some(RIGHT_LIGHT),
+                seat: check(base, SEAT_COMP_RVA, SEAT_COMP_PRO),
+                electric: check(base, ELECTRIC_CHECK_RVA, ELECTRIC_CHECK_PRO),
+                pedal_write: check(base, CTRL_COMP_RVA, CTRL_COMP_PRO)
+                    && check(base, PEDAL_WRITE_RVA, PEDAL_WRITE_PRO),
+                exhaust_audio: check5(base, AUDIO_COMP_RVA, AUDIO_COMP_PRO)
+                    && check(base, AUDIO_ENTITY_RVA, AUDIO_ENTITY_PRO)
+                    && check(base, EXHAUST_EVENT_RVA, EXHAUST_EVENT_PRO)
+                    && check(base, AUDIO_INIT_RVA, AUDIO_INIT_PRO)
+                    && check(base, AUDIO_APPEND_RVA, AUDIO_APPEND_PRO)
+                    && check5(base, AUDIO_DTOR_RVA, AUDIO_DTOR_PRO),
             };
             crate::log(&format!(
-                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, fuel={}, hazards={})",
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, fuel={}, hazards={}, indicators={}, seat={}, electric={}, pedal={}, exhaust={})",
                 v.brake,
                 v.handbrake,
                 v.brake_lights,
@@ -1060,7 +1200,12 @@ pub mod veh_controls {
                 v.density,
                 v.detail,
                 v.fuel,
-                v.hazards
+                v.hazards,
+                v.indicators,
+                v.seat,
+                v.electric,
+                v.pedal_write,
+                v.exhaust_audio
             ));
             v
         })
@@ -1209,6 +1354,166 @@ pub mod veh_controls {
                 &mut callback,
             );
         }
+    }
+
+    /// Reads whether the left (`right == false`) or right (`right == true`) turn signal is active.
+    pub unsafe fn indicator_on(base: usize, veh_handle: u32, right: bool) -> Option<bool> {
+        if base == 0 || !verified(base).indicators {
+            return None;
+        }
+        let comp = light_comp(base, veh_handle)?;
+        let get: unsafe extern "win64" fn(usize, u32) -> u8 =
+            unsafe { std::mem::transmute(base + GET_LIGHT_RVA) };
+        let key = if right { RIGHT_LIGHT } else { LEFT_LIGHT };
+        Some(unsafe { get(comp, key) } != 0)
+    }
+
+    /// Toggles the left (`right == false`) or right (`right == true`) turn signal using the
+    /// game's player source, preserving native corner auto-cancel, dash arrows, and click sound.
+    pub unsafe fn set_indicator(base: usize, veh_handle: u32, right: bool, on: bool) {
+        const PLAYER_SOURCE: u8 = 3;
+        #[repr(C, align(16))]
+        struct Callback([u64; 14]);
+        if base == 0 || !verified(base).indicators {
+            return;
+        }
+        let Some(comp) = light_comp(base, veh_handle) else {
+            return;
+        };
+        let mut callback = Callback([0; 14]);
+        let set: unsafe extern "win64" fn(usize, usize, u8, u8, i32, i32, *mut Callback) =
+            unsafe { std::mem::transmute(base + SET_LIGHT_RVA) };
+        let key_rva = if right {
+            RIGHT_LIGHT_KEY_RVA
+        } else {
+            LEFT_LIGHT_KEY_RVA
+        };
+        unsafe {
+            set(
+                comp,
+                base + key_rva,
+                PLAYER_SOURCE,
+                u8::from(on),
+                0,
+                0,
+                &mut callback,
+            );
+        }
+    }
+
+    /// True if `player_handle` sits in the driver seat (`seat0`) of `veh_handle`.
+    /// Defaults to `true` when the seat component cannot be read so control never locks out.
+    pub unsafe fn is_driver(base: usize, veh_handle: u32, player_handle: u32) -> bool {
+        if base == 0 || !verified(base).seat {
+            return true;
+        }
+        let lookup: unsafe extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(base + SEAT_COMP_RVA) };
+        let comp = unsafe { lookup(veh_handle) };
+        if !ptr_ok(comp as u64) {
+            return true;
+        }
+        let Some(seat0) = (unsafe { read::<u32>((comp as u64) + 0x84) }) else {
+            return true;
+        };
+        (seat0 & 0x1_ffff) == (player_handle & 0x1_ffff)
+    }
+
+    /// True when the vehicle is flagged electric in ECS.
+    pub unsafe fn is_electric(base: usize, veh_handle: u32) -> bool {
+        if base == 0 || !verified(base).electric {
+            return false;
+        }
+        let check_fn: unsafe extern "win64" fn(u32) -> u8 =
+            unsafe { std::mem::transmute(base + ELECTRIC_CHECK_RVA) };
+        unsafe { check_fn(veh_handle) != 0 }
+    }
+
+    /// Writes a gas or brake pedal override directly into the vehicle control component for
+    /// `duration_ms` (used by cruise control, keyboard soft throttle, and jake brake).
+    pub unsafe fn write_pedal(
+        base: usize,
+        veh_handle: u32,
+        is_brake: bool,
+        value: f32,
+        duration_ms: i32,
+    ) -> bool {
+        if base == 0 || !verified(base).pedal_write || !value.is_finite() {
+            return false;
+        }
+        let get_ctrl: unsafe extern "win64" fn(u32) -> *mut c_void =
+            unsafe { std::mem::transmute(base + CTRL_COMP_RVA) };
+        let ctrl = unsafe { get_ctrl(veh_handle) };
+        if ctrl.is_null() || !ptr_ok(ctrl as u64) {
+            return false;
+        }
+        let write_fn: unsafe extern "win64" fn(*mut c_void, u64, *const [f32; 2], i32, i32) -> i64 =
+            unsafe { std::mem::transmute(base + PEDAL_WRITE_RVA) };
+        let v = value.clamp(0.0, 1.0);
+        let pair = [v, v];
+        let key = if is_brake {
+            PEDAL_BRAKE_KEY
+        } else {
+            PEDAL_GAS_KEY
+        };
+        unsafe { write_fn(ctrl, key, &pair, 1, duration_ms.max(16)) };
+        true
+    }
+
+    /// Fires a native vehicle exhaust audio event (`EXHAUST_LIFT_HASH` / `EXHAUST_CRACKLE_HASH` /
+    /// `EXHAUST_POP_HASH`) on the vehicle's engine audio component on the main game thread.
+    pub unsafe fn trigger_exhaust_event(
+        base: usize,
+        veh_handle: u32,
+        hash: u32,
+        intensity: f32,
+    ) -> bool {
+        if base == 0 || !verified(base).exhaust_audio || !intensity.is_finite() {
+            return false;
+        }
+        #[repr(C, align(32))]
+        struct AudioParams([u8; 0x400]);
+
+        let get_comp: unsafe extern "win64" fn(u32) -> *mut c_void =
+            unsafe { std::mem::transmute(base + AUDIO_COMP_RVA) };
+        let comp = unsafe { get_comp(veh_handle) };
+        if comp.is_null() || !ptr_ok(comp as u64) {
+            return false;
+        }
+        let get_ent: unsafe extern "win64" fn(*mut c_void) -> *mut c_void =
+            unsafe { std::mem::transmute(base + AUDIO_ENTITY_RVA) };
+        let ent = unsafe { get_ent(comp) };
+        if ent.is_null() || !ptr_ok(ent as u64) {
+            return false;
+        }
+        let Some(engine_audio) =
+            (unsafe { read::<u64>((ent as u64) + AUDIO_ENGINE_OFF) }).filter(|&p| ptr_ok(p))
+        else {
+            return false;
+        };
+        let init_fn: unsafe extern "win64" fn(*mut u8) =
+            unsafe { std::mem::transmute(base + AUDIO_INIT_RVA) };
+        let append_fn: unsafe extern "win64" fn(*mut u8, u32, f32, u8) =
+            unsafe { std::mem::transmute(base + AUDIO_APPEND_RVA) };
+        let fire_fn: unsafe extern "win64" fn(*mut c_void, u32, *const u8) =
+            unsafe { std::mem::transmute(base + EXHAUST_EVENT_RVA) };
+        let dtor_fn: unsafe extern "win64" fn(*mut u8) =
+            unsafe { std::mem::transmute(base + AUDIO_DTOR_RVA) };
+
+        let mut params = AudioParams([0u8; 0x400]);
+        let ptr = params.0.as_mut_ptr();
+        unsafe {
+            init_fn(ptr);
+            append_fn(
+                ptr,
+                AUDIO_PARAM_INTENSITY_KEY,
+                intensity.clamp(0.05, 1.0),
+                1,
+            );
+            fire_fn(engine_audio as *mut c_void, hash, ptr);
+            dtor_fn(ptr.add(AUDIO_PARAMS_DTOR_OFF));
+        }
+        true
     }
 
     pub unsafe fn set_brake_lights(base: usize, veh_ptr: u64, on: bool) {

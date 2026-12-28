@@ -10,8 +10,14 @@ use std::time::{Duration, Instant};
 
 use pengvin_mod::{Install, RegsEx};
 
-use crate::config::{Config, InputMode};
+use crate::config::{Config, InputMode, SpeedoUnits};
 use crate::drivecam::veh_controls;
+use crate::drivetrain::{
+    CruiseState, ExhaustPopMode, ExhaustPopState, JakeBrakeMode, JakeBrakeState, KbSoftThrottle,
+    LaunchControlState, LaunchMode, PadSoftThrottle, PadSoftThrottleMode, SmartWearInput,
+    SmartWearState,
+};
+use crate::wheel;
 
 const UPDATE: usize = 0x0519_9c60;
 /// `push r15; push r14; push r13; push r12`.
@@ -34,6 +40,8 @@ const DRIVE_NONE: i32 = 3;
 const TAP_MS: u64 = 250;
 const TOGETHER_MS: u64 = 150;
 const PULSE_MS: u64 = 60;
+const CRUISE_TAP_HOLD_MS: u64 = 220;
+const CRUISE_DOUBLE_TAP_MS: u64 = 300;
 const VIEW_OPEN_MS: u64 = 300;
 const PARK_HOLD_MS: u64 = 1200;
 const NEEDED: u32 = 20;
@@ -53,8 +61,11 @@ const CREEP_ABS_MAX_TRIGGER: f32 = 8000.0 / 32767.0;
 const STALL_HOLD_SEC: f32 = 0.6;
 
 const ENGINE_DAMAGE_FLOOR: f32 = 0.10;
+#[cfg(test)]
 const REDLINE_DAMAGE_SHARE: f32 = 0.94;
+#[cfg(test)]
 const REDLINE_GRACE_SEC: f32 = 2.5;
+#[cfg(test)]
 const REDLINE_BASE_PER_SEC: f32 = 0.004;
 const MONEY_SHIFT_BASE: f32 = 0.010;
 const REFUSED_SHIFT_DMG: f32 = 0.002;
@@ -143,13 +154,32 @@ static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_HAZARDS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_WINDOWS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_FUEL_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_SIG_LEFT_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_SIG_RIGHT_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_CRUISE_BTN: AtomicU32 = AtomicU32::new(0);
 
 static KB_UP: AtomicU32 = AtomicU32::new(crate::config::key::LBRACKET as u32);
 static KB_DOWN: AtomicU32 = AtomicU32::new(crate::config::key::RBRACKET as u32);
 static KB_CLUTCH: AtomicU32 = AtomicU32::new(crate::config::key::MINUS as u32);
 static KB_TOGGLE: AtomicU32 = AtomicU32::new(crate::config::key::EQUALS as u32);
 static KB_HUD_CYCLE: AtomicU32 = AtomicU32::new(b'0' as u32);
+static KB_PARK: AtomicU32 = AtomicU32::new(b'P' as u32);
 static KB_REPAIR: AtomicU32 = AtomicU32::new(0);
+static KB_SIG_LEFT: AtomicU32 = AtomicU32::new(0xBC);
+static KB_SIG_RIGHT: AtomicU32 = AtomicU32::new(0xBE);
+static KB_CRUISE: AtomicU32 = AtomicU32::new(b'K' as u32);
+static KB_CRUISE_UP: AtomicU32 = AtomicU32::new(0x6B);
+static KB_CRUISE_DOWN: AtomicU32 = AtomicU32::new(0x6D);
+
+static LAUNCH_MODE: AtomicI8 = AtomicI8::new(0);
+static EXHAUST_POP_MODE: AtomicI8 = AtomicI8::new(0);
+static JAKE_MODE: AtomicI8 = AtomicI8::new(0);
+static JAKE_STRENGTH_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static KB_SOFT_THROTTLE_ON: AtomicBool = AtomicBool::new(false);
+static KB_SOFT_CAP_CFG_BITS: AtomicU32 = AtomicU32::new(0.45f32.to_bits());
+static PAD_SOFT_MODE: AtomicI8 = AtomicI8::new(0);
+static PAD_SOFT_CAP_CFG_BITS: AtomicU32 = AtomicU32::new(0.45f32.to_bits());
+static SPEEDO_METRIC: AtomicBool = AtomicBool::new(false);
 
 static OVER_REV_BITS: AtomicU32 = AtomicU32::new(1.15f32.to_bits());
 static IDLE_CREEP: AtomicBool = AtomicBool::new(true);
@@ -164,9 +194,31 @@ static BRAKE_REVERSES: AtomicBool = AtomicBool::new(false);
 
 // Cross-thread runtime state
 static PENDING: AtomicI32 = AtomicI32::new(0);
+/// H-shifter target gear override (`i8::MIN` = none, `-1` = R, `0` = N, `1..=6` = forward gear).
+static H_GEAR_TARGET: AtomicI8 = AtomicI8::new(i8::MIN);
+static WHEEL_CLUTCH_HELD: AtomicBool = AtomicBool::new(false);
 static PARK_REQ: AtomicBool = AtomicBool::new(false);
+static PARK_TOGGLE_REQ: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicBool = AtomicBool::new(false);
 static IN_REVERSE: AtomicBool = AtomicBool::new(false);
+static IS_DRIVER: AtomicBool = AtomicBool::new(true);
+static IS_MOTORCYCLE: AtomicBool = AtomicBool::new(false);
+static SIG_LEFT_REQ: AtomicBool = AtomicBool::new(false);
+static SIG_RIGHT_REQ: AtomicBool = AtomicBool::new(false);
+static SIG_LEFT_ON: AtomicBool = AtomicBool::new(false);
+static SIG_RIGHT_ON: AtomicBool = AtomicBool::new(false);
+static CRUISE_TOGGLE_REQ: AtomicBool = AtomicBool::new(false);
+static CRUISE_STEP_REQ: AtomicI32 = AtomicI32::new(0);
+static CRUISE_TARGET_MPS_BITS: AtomicU32 = AtomicU32::new(0);
+static LAUNCH_STAGED: AtomicBool = AtomicBool::new(false);
+static LAUNCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAUNCH_CAP_BITS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+static JAKE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static KB_SOFT_CAP_BITS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+static SOFT_THROTTLE_BADGE: AtomicBool = AtomicBool::new(false);
+static CURRENT_TOP_GEAR: AtomicI32 = AtomicI32::new(6);
+static LAST_THROTTLE_BITS: AtomicU32 = AtomicU32::new(0);
+static HANDBRAKE_HELD: AtomicBool = AtomicBool::new(false);
 /// The game selected reverse by itself under a held brake while our gear is a forward one. The
 /// brake then stays a brake at any speed until it is released.
 static FALSE_REVERSE: AtomicBool = AtomicBool::new(false);
@@ -283,6 +335,31 @@ fn f32_store(a: &AtomicU32, v: f32) {
     a.store(v.to_bits(), Relaxed);
 }
 
+/// Live driving assist status for the speedometer HUD.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AssistHud {
+    pub signal_left: bool,
+    pub signal_right: bool,
+    pub cruise_mps: Option<f32>,
+    pub launch_staged: bool,
+    pub launch_active: bool,
+    pub jake_active: bool,
+    pub soft_throttle: bool,
+}
+
+pub fn assist_hud() -> AssistHud {
+    let cm = f32_load(&CRUISE_TARGET_MPS_BITS);
+    AssistHud {
+        signal_left: SIG_LEFT_ON.load(Relaxed),
+        signal_right: SIG_RIGHT_ON.load(Relaxed),
+        cruise_mps: (cm.is_finite() && cm > 1.0).then_some(cm),
+        launch_staged: LAUNCH_STAGED.load(Relaxed),
+        launch_active: LAUNCH_ACTIVE.load(Relaxed),
+        jake_active: JAKE_ACTIVE.load(Relaxed),
+        soft_throttle: SOFT_THROTTLE_BADGE.load(Relaxed),
+    }
+}
+
 pub fn apply_config(cfg: &Config, initial: bool) {
     ENABLED.store(cfg.manual_enabled, Relaxed);
     INPUT_MODE.store(
@@ -304,13 +381,62 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_HAZARDS_BTN.store(cfg.hazards_button, Relaxed);
     KEY_WINDOWS_BTN.store(cfg.windows_button, Relaxed);
     KEY_FUEL_BTN.store(cfg.fuel_button, Relaxed);
+    KEY_SIG_LEFT_BTN.store(cfg.signal_left_button, Relaxed);
+    KEY_SIG_RIGHT_BTN.store(cfg.signal_right_button, Relaxed);
+    KEY_CRUISE_BTN.store(cfg.cruise_button, Relaxed);
 
     KB_UP.store(u32::from(cfg.manual_key_up), Relaxed);
     KB_DOWN.store(u32::from(cfg.manual_key_down), Relaxed);
     KB_CLUTCH.store(u32::from(cfg.manual_key_clutch), Relaxed);
     KB_TOGGLE.store(u32::from(cfg.manual_key_toggle), Relaxed);
     KB_HUD_CYCLE.store(u32::from(cfg.manual_key_hud_cycle), Relaxed);
+    KB_PARK.store(u32::from(cfg.manual_key_park), Relaxed);
     KB_REPAIR.store(u32::from(cfg.repair_key), Relaxed);
+    KB_SIG_LEFT.store(u32::from(cfg.signal_left_key), Relaxed);
+    KB_SIG_RIGHT.store(u32::from(cfg.signal_right_key), Relaxed);
+    KB_CRUISE.store(u32::from(cfg.cruise_key), Relaxed);
+    KB_CRUISE_UP.store(u32::from(cfg.cruise_up_key), Relaxed);
+    KB_CRUISE_DOWN.store(u32::from(cfg.cruise_down_key), Relaxed);
+
+    LAUNCH_MODE.store(
+        match cfg.launch_control {
+            LaunchMode::Off => 0,
+            LaunchMode::Comfort => 1,
+            LaunchMode::Sport => 2,
+            LaunchMode::Aggressive => 3,
+        },
+        Relaxed,
+    );
+    EXHAUST_POP_MODE.store(
+        match cfg.exhaust_pops {
+            ExhaustPopMode::Off => 0,
+            ExhaustPopMode::Subtle => 1,
+            ExhaustPopMode::Sport => 2,
+            ExhaustPopMode::Loud => 3,
+        },
+        Relaxed,
+    );
+    JAKE_MODE.store(
+        match cfg.jake_brake {
+            JakeBrakeMode::Off => 0,
+            JakeBrakeMode::Trucks => 1,
+            JakeBrakeMode::All => 2,
+        },
+        Relaxed,
+    );
+    f32_store(&JAKE_STRENGTH_BITS, cfg.jake_brake_strength);
+    KB_SOFT_THROTTLE_ON.store(cfg.kb_soft_throttle, Relaxed);
+    f32_store(&KB_SOFT_CAP_CFG_BITS, cfg.kb_soft_throttle_cap);
+    PAD_SOFT_MODE.store(
+        match cfg.pad_soft_throttle {
+            PadSoftThrottleMode::Off => 0,
+            PadSoftThrottleMode::Curve => 1,
+            PadSoftThrottleMode::Cap => 2,
+        },
+        Relaxed,
+    );
+    f32_store(&PAD_SOFT_CAP_CFG_BITS, cfg.pad_soft_throttle_cap);
+    SPEEDO_METRIC.store(cfg.speedometer == SpeedoUnits::Kmh, Relaxed);
 
     f32_store(&OVER_REV_BITS, cfg.manual_over_rev_limit);
     IDLE_CREEP.store(cfg.manual_idle_creep, Relaxed);
@@ -397,13 +523,27 @@ fn on_exit_vehicle() {
     CURRENT_GEAR.store(if is_manual { i32::from(GEAR_PARK) } else { 0 }, Relaxed);
     f32_store(&CURRENT_RPM_BITS, 0.0);
     PARK_REQ.store(false, Relaxed);
+    PARK_TOGGLE_REQ.store(false, Relaxed);
+    H_GEAR_TARGET.store(i8::MIN, Relaxed);
     CLUTCH.store(false, Relaxed);
     CLUTCH_HELD.store(false, Relaxed);
     KB_CLUTCH_HELD.store(false, Relaxed);
+    WHEEL_CLUTCH_HELD.store(false, Relaxed);
     VEH_ENGINE_WAS_ON.store(false, Relaxed);
     STALLED.store(false, Relaxed);
     PENDING.store(0, Relaxed);
     PENDING_SHIFT_DAMAGE_MHP.store(0, Relaxed);
+    IS_DRIVER.store(true, Relaxed);
+    IS_MOTORCYCLE.store(false, Relaxed);
+    SIG_LEFT_ON.store(false, Relaxed);
+    SIG_RIGHT_ON.store(false, Relaxed);
+    f32_store(&CRUISE_TARGET_MPS_BITS, 0.0);
+    LAUNCH_STAGED.store(false, Relaxed);
+    LAUNCH_ACTIVE.store(false, Relaxed);
+    f32_store(&LAUNCH_CAP_BITS, f32::NAN);
+    JAKE_ACTIVE.store(false, Relaxed);
+    f32_store(&KB_SOFT_CAP_BITS, f32::NAN);
+    SOFT_THROTTLE_BADGE.store(false, Relaxed);
     if let Ok(mut slot) = SHOWN.lock() {
         *slot = None;
     }
@@ -589,6 +729,7 @@ pub fn route_manual_triggers(
     (game_lt, fwd_rt)
 }
 
+#[cfg(test)]
 pub fn compute_redline_damage_hp(
     enabled: bool,
     scale: f32,
@@ -651,6 +792,109 @@ enum Key {
     Switch,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum CruiseTap {
+    Idle,
+    FirstDown(Instant),
+    WaitSecond(Instant),
+    SwallowSecond,
+    Passed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DoubleTapState {
+    mask: u32,
+    state: CruiseTap,
+    pulse_until: Option<Instant>,
+}
+
+impl DoubleTapState {
+    const fn new() -> Self {
+        Self {
+            mask: 0,
+            state: CruiseTap::Idle,
+            pulse_until: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = CruiseTap::Idle;
+        self.pulse_until = None;
+    }
+
+    /// Tracks double-tap on `mask` (`pad::B` in Auto, `pad::LS` in Manual).
+    /// Returns `(fired_toggle, suppress_live, pulse_now)`.
+    fn step(&mut self, mask: u32, down: bool, active: bool, now: Instant) -> (bool, bool, bool) {
+        if !active || mask == 0 {
+            self.mask = mask;
+            self.reset();
+            return (false, false, false);
+        }
+        if self.mask != mask {
+            self.mask = mask;
+            self.reset();
+        }
+        let hold_lim = Duration::from_millis(CRUISE_TAP_HOLD_MS);
+        let gap_lim = Duration::from_millis(CRUISE_DOUBLE_TAP_MS);
+        let pulse_dur = Duration::from_millis(PULSE_MS);
+
+        let mut fired = false;
+        self.state = match (down, self.state) {
+            (true, CruiseTap::Idle) => CruiseTap::FirstDown(now),
+            (false, CruiseTap::Idle) => CruiseTap::Idle,
+            (true, CruiseTap::FirstDown(t)) => {
+                if now.duration_since(t) >= hold_lim {
+                    CruiseTap::Passed
+                } else {
+                    CruiseTap::FirstDown(t)
+                }
+            }
+            (false, CruiseTap::FirstDown(t)) => {
+                if now.duration_since(t) < hold_lim {
+                    CruiseTap::WaitSecond(now)
+                } else {
+                    CruiseTap::Idle
+                }
+            }
+            (true, CruiseTap::WaitSecond(t)) => {
+                if now.duration_since(t) <= gap_lim {
+                    fired = true;
+                    self.pulse_until = None;
+                    CruiseTap::SwallowSecond
+                } else {
+                    CruiseTap::FirstDown(now)
+                }
+            }
+            (false, CruiseTap::WaitSecond(t)) => {
+                if now.duration_since(t) > gap_lim {
+                    self.pulse_until = Some(now + pulse_dur);
+                    CruiseTap::Idle
+                } else {
+                    CruiseTap::WaitSecond(t)
+                }
+            }
+            (true, CruiseTap::SwallowSecond) => CruiseTap::SwallowSecond,
+            (false, CruiseTap::SwallowSecond) => CruiseTap::Idle,
+            (true, CruiseTap::Passed) => CruiseTap::Passed,
+            (false, CruiseTap::Passed) => CruiseTap::Idle,
+        };
+
+        let suppress = matches!(
+            self.state,
+            CruiseTap::FirstDown(_) | CruiseTap::WaitSecond(_) | CruiseTap::SwallowSecond
+        );
+        let pulse_now = match self.pulse_until {
+            Some(until) if now < until => true,
+            Some(_) => {
+                self.pulse_until = None;
+                false
+            }
+            None => false,
+        };
+        (fired, suppress, pulse_now)
+    }
+}
+
 struct PadSide {
     keys: [Key; 2],
     pulse: [Option<Instant>; 2],
@@ -665,9 +909,11 @@ struct PadSide {
     repair_ours: bool,
     visor_was_down: bool,
     visor_ours: bool,
-    /// Hazards, windows, fuel.
-    extra_was_down: [bool; 3],
-    extra_ours: [bool; 3],
+    /// Hazards, windows, fuel, left signal, right signal, cruise.
+    extra_was_down: [bool; 6],
+    extra_ours: [bool; 6],
+    cruise_tap: DoubleTapState,
+    pad_soft: PadSoftThrottle,
 }
 
 impl PadSide {
@@ -686,8 +932,10 @@ impl PadSide {
             repair_ours: false,
             visor_was_down: false,
             visor_ours: false,
-            extra_was_down: [false; 3],
-            extra_ours: [false; 3],
+            extra_was_down: [false; 6],
+            extra_ours: [false; 6],
+            cruise_tap: DoubleTapState::new(),
+            pad_soft: PadSoftThrottle::new(),
         }
     }
 }
@@ -701,8 +949,8 @@ struct StepOut {
     menu_toggled: bool,
     repair_triggered: bool,
     visor_toggled: bool,
-    /// Hazards, windows, fuel.
-    extra: [bool; 3],
+    /// Hazards, windows, fuel, left signal, right signal, cruise.
+    extra: [bool; 6],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -721,7 +969,7 @@ fn step(
     menu_btn_mask: u32,
     repair_btn_mask: u32,
     visor_btn_mask: u32,
-    extra_masks: [u32; 3],
+    extra_masks: [u32; 6],
     can_open_menu: bool,
 ) -> StepOut {
     let masks = [keys.0, keys.1];
@@ -733,7 +981,7 @@ fn step(
     let mut menu_toggled = false;
     let mut repair_triggered = false;
     let mut visor_toggled = false;
-    let mut extra = [false; 3];
+    let mut extra = [false; 6];
 
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
     if hands_off {
@@ -828,6 +1076,20 @@ fn step(
         }
         side.down_hold_since = None;
         side.down_park_fired = false;
+        // Double-tap B still toggles Cruise Control in Auto mode even if manual shifting is disabled.
+        let dt_active = active && !hands_off && !side.hud_ours;
+        let dt_mask = if manual { pad::LS } else { pad::B };
+        let (dt_fired, dt_suppress, dt_pulse) =
+            side.cruise_tap
+                .step(dt_mask, (buttons & dt_mask) != 0, dt_active, now);
+        if dt_fired {
+            extra[5] = true;
+        }
+        if dt_suppress {
+            out &= !dt_mask;
+        } else if dt_pulse {
+            out |= dt_mask;
+        }
         return StepOut {
             buttons: out,
             shift: 0,
@@ -856,6 +1118,24 @@ fn step(
     // In manual mode (unless bypassed while armed), shift buttons belong exclusively to the
     // gearbox so holds never leak to the game (door hit, headlight toggles, etc.).
     let suppress_shift = manual && !clutch_bypass;
+    // Double-tap Cruise Control: B/Circle x2 in Auto, LS/L3 (left stick click) x2 in Manual.
+    let dt_mask = if manual { pad::LS } else { pad::B };
+    let dt_owns_b = !manual && dt_mask == pad::B;
+    let dt_blocked = toggled
+        || matches!(side.keys[0], Key::Switch)
+        || matches!(side.keys[1], Key::Switch)
+        || side.hud_ours
+        || (!manual && masks[1] != 0 && (buttons & masks[1]) != 0);
+    let (dt_fired, dt_suppress, dt_pulse) = side.cruise_tap.step(
+        dt_mask,
+        (buttons & dt_mask) != 0,
+        active && !hands_off && !dt_blocked,
+        now,
+    );
+    if dt_fired {
+        extra[5] = true;
+    }
+
     for (i, dir) in [(0, 1), (1, -1)] {
         let down = masks[i] != 0 && buttons & masks[i] != 0;
         side.keys[i] = match (down, side.keys[i]) {
@@ -871,7 +1151,7 @@ fn step(
             (false, Key::Deciding(_)) => {
                 if suppress_shift {
                     shift += dir;
-                } else {
+                } else if !(dt_owns_b && masks[i] == pad::B) {
                     side.pulse[i] = Some(now + pulse);
                 }
                 Key::Up
@@ -892,6 +1172,11 @@ fn step(
             Some(_) => side.pulse[i] = None,
             None => {}
         }
+    }
+    if dt_suppress {
+        out &= !dt_mask;
+    } else if dt_pulse {
+        out |= dt_mask;
     }
 
     // Holding shift-down alone in manual mode for 1.2s engages Park (P).
@@ -971,10 +1256,81 @@ pub fn filter_pad(
 
     // Drivecam View long press still runs on every pad path.
     let buttons = crate::drivecam::filter_view(buttons, pad::VIEW, now);
-    f32_store(&TRIGGERS[0], left_trigger.clamp(0.0, 1.0));
-    f32_store(&TRIGGERS[1], right_trigger.clamp(0.0, 1.0));
 
+    // Steering wheel & pedals takeover when seated as driver in a land vehicle.
+    let pad_moved = left_x.abs() > 0.25 || left_trigger > 0.12 || right_trigger > 0.12;
+    let wh = wheel::consume_drive_out(pad_moved, now);
     let in_car_opt = in_vehicle();
+    let is_driver = IS_DRIVER.load(Relaxed);
+    let wheel_driving = wh.active && is_driver && in_car_opt == Some(true) && !menu;
+
+    let mut eff_lt = left_trigger;
+    let mut eff_rt = right_trigger;
+    let mut eff_lx = left_x;
+    if wheel_driving {
+        eff_lx = wh.steer;
+        eff_lt = wh.brake;
+        eff_rt = wh.gas;
+        if wh.signal_left_edge {
+            SIG_LEFT_REQ.store(true, Relaxed);
+        }
+        if wh.signal_right_edge {
+            SIG_RIGHT_REQ.store(true, Relaxed);
+        }
+        if wh.hazards_edge {
+            crate::mirrors::request_hazards();
+        }
+        if wh.cruise_edge {
+            CRUISE_TOGGLE_REQ.store(true, Relaxed);
+        }
+        if wh.paddle_delta != 0 {
+            if !MANUAL.load(Relaxed) && ENABLED.load(Relaxed) {
+                toggle_manual_mode();
+            }
+            PENDING.fetch_add(wh.paddle_delta, Relaxed);
+        }
+        if let Some(h) = wh.h_gear {
+            if !MANUAL.load(Relaxed) && ENABLED.load(Relaxed) {
+                toggle_manual_mode();
+            }
+            H_GEAR_TARGET.store(h, Relaxed);
+        } else {
+            H_GEAR_TARGET.store(i8::MIN, Relaxed);
+        }
+        WHEEL_CLUTCH_HELD.store(wh.clutch_disengaged, Relaxed);
+    } else {
+        H_GEAR_TARGET.store(i8::MIN, Relaxed);
+        WHEEL_CLUTCH_HELD.store(false, Relaxed);
+    }
+
+    // Xbox / Gamepad Soft Throttle (applies in both Automatic and Manual modes when driving on pad).
+    let mut soft_badge = f32_load(&KB_SOFT_CAP_BITS).is_finite();
+    if !wheel_driving && is_driver && in_car_opt == Some(true) && !menu {
+        let pad_mode = match PAD_SOFT_MODE.load(Relaxed) {
+            1 => PadSoftThrottleMode::Curve,
+            2 => PadSoftThrottleMode::Cap,
+            _ => PadSoftThrottleMode::Off,
+        };
+        if pad_mode != PadSoftThrottleMode::Off {
+            let cap = f32_load(&PAD_SOFT_CAP_CFG_BITS);
+            let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
+            let shaped = side.pad_soft.shape(pad_mode, eff_rt, cap, now);
+            drop(side);
+            if eff_rt > 0.05 && (eff_rt - shaped).abs() > 0.01 {
+                soft_badge = true;
+            }
+            eff_rt = shaped;
+        }
+    }
+    SOFT_THROTTLE_BADGE.store(soft_badge, Relaxed);
+
+    f32_store(&TRIGGERS[0], eff_lt.clamp(0.0, 1.0));
+    f32_store(&TRIGGERS[1], eff_rt.clamp(0.0, 1.0));
+    HANDBRAKE_HELD.store(
+        (buttons & pad::A != 0) || (wheel_driving && wh.handbrake > 0.3),
+        Relaxed,
+    );
+
     let is_driving = driving();
     let now_u64 = ms();
     let live_in_car = in_car_opt == Some(true) && !menu && (probe_fresh(now_u64) || is_driving);
@@ -989,14 +1345,14 @@ pub fn filter_pad(
     let menu_btn_mask = KEY_MENU_BTN.load(Relaxed);
     let repair_btn_mask = KEY_REPAIR_BTN.load(Relaxed);
     let visor_btn_mask = KEY_VISOR_BTN.load(Relaxed);
-    let shift_enabled = pad_shifts_enabled();
+    let shift_enabled = pad_shifts_enabled() && is_driver;
 
     let mut side = PAD.lock().unwrap_or_else(PoisonError::into_inner);
     let so = step(
         &mut side,
         buttons,
         now,
-        (is_driving || live_in_car) && !menu && !phone,
+        (is_driving || live_in_car) && !menu && !phone && is_driver,
         in_any_veh,
         MANUAL.load(Relaxed),
         shift_enabled,
@@ -1007,7 +1363,14 @@ pub fn filter_pad(
         menu_btn_mask,
         repair_btn_mask,
         visor_btn_mask,
-        [&KEY_HAZARDS_BTN, &KEY_WINDOWS_BTN, &KEY_FUEL_BTN].map(|b| b.load(Relaxed)),
+        [
+            KEY_HAZARDS_BTN.load(Relaxed),
+            KEY_WINDOWS_BTN.load(Relaxed),
+            KEY_FUEL_BTN.load(Relaxed),
+            KEY_SIG_LEFT_BTN.load(Relaxed),
+            KEY_SIG_RIGHT_BTN.load(Relaxed),
+            KEY_CRUISE_BTN.load(Relaxed),
+        ],
         !menu,
     );
     drop(side);
@@ -1033,8 +1396,28 @@ pub fn filter_pad(
     if so.extra[2] {
         crate::fuel::request_fill();
     }
+    if so.extra[3] && is_driver {
+        SIG_LEFT_REQ.store(true, Relaxed);
+    }
+    if so.extra[4] && is_driver {
+        SIG_RIGHT_REQ.store(true, Relaxed);
+    }
+    if so.extra[5] && is_driver {
+        CRUISE_TOGGLE_REQ.store(true, Relaxed);
+    }
 
     let mut out_buttons = so.buttons;
+    if wheel_driving {
+        if wh.handbrake > 0.3 {
+            out_buttons |= pad::A;
+        }
+        if wh.horn_held {
+            out_buttons |= pad::LS;
+        }
+        if wh.look_back_held {
+            out_buttons |= pad::RS;
+        }
+    }
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
 
     if shift_enabled {
@@ -1049,13 +1432,19 @@ pub fn filter_pad(
             && (!menu || (down && CLUTCH_HELD.load(Relaxed)));
         let pad_clutch = ours && down;
         CLUTCH_HELD.store(pad_clutch, Relaxed);
-        CLUTCH.store(pad_clutch || KB_CLUTCH_HELD.load(Relaxed), Relaxed);
+        CLUTCH.store(
+            pad_clutch || KB_CLUTCH_HELD.load(Relaxed) || WHEEL_CLUTCH_HELD.load(Relaxed),
+            Relaxed,
+        );
         if ours {
             out_buttons &= !clutch_key;
         }
     } else {
         CLUTCH_HELD.store(false, Relaxed);
-        CLUTCH.store(KB_CLUTCH_HELD.load(Relaxed), Relaxed);
+        CLUTCH.store(
+            KB_CLUTCH_HELD.load(Relaxed) || WHEEL_CLUTCH_HELD.load(Relaxed),
+            Relaxed,
+        );
     }
 
     if so.toggled {
@@ -1073,6 +1462,7 @@ pub fn filter_pad(
     if ENABLED.load(Relaxed)
         && MANUAL.load(Relaxed)
         && PARKED.load(Relaxed)
+        && is_driver
         && in_car
         && !menu
         && !phone
@@ -1082,28 +1472,25 @@ pub fn filter_pad(
     }
 
     // Route triggers in manual mode: dedicated RT gas (fwd + rev), LT brake (all gears),
-    // ratio idle creep, clutch coast nudge, and Park revving.
-    let mut out_lt = left_trigger;
-    let mut out_rt = right_trigger;
+    // ratio idle creep, clutch coast nudge, Park revving, and motorcycle native foot-reverse.
+    let mut out_lt = eff_lt;
+    let mut out_rt = eff_rt;
+    let is_bike = IS_MOTORCYCLE.load(Relaxed);
     if ENABLED.load(Relaxed)
         && MANUAL.load(Relaxed)
+        && is_driver
         && (is_driving || live_in_car)
         && in_car_opt != Some(false)
         && !menu
     {
-        let in_rev = IN_REVERSE.load(Relaxed);
+        let in_rev = !is_bike && IN_REVERSE.load(Relaxed);
         let parked = PARKED.load(Relaxed);
         let stalled = STALLED.load(Relaxed);
         let clutch_held = CLUTCH.load(Relaxed);
         let speed = f32_load(&ROAD_SPEED_BITS);
-        let (brake, gas) = pedals(
-            left_trigger,
-            right_trigger,
-            in_rev,
-            BRAKE_REVERSES.load(Relaxed),
-        );
+        let (brake, gas) = pedals(eff_lt, eff_rt, in_rev, BRAKE_REVERSES.load(Relaxed));
         let creep = compute_creep_trigger(
-            IDLE_CREEP.load(Relaxed) && !stalled,
+            IDLE_CREEP.load(Relaxed) && !stalled && !is_bike,
             clutch_held,
             brake,
             speed,
@@ -1112,7 +1499,7 @@ pub fn filter_pad(
             parked,
             f32_load(&CREEP_STRENGTH_BITS),
         );
-        let (lt, rt) = route_manual_triggers(
+        let (mut lt, rt) = route_manual_triggers(
             brake,
             gas,
             in_rev,
@@ -1122,15 +1509,26 @@ pub fn filter_pad(
             clutch_held,
             FALSE_REVERSE.load(Relaxed),
         );
+        // Motorcycles have no reverse gear: let LT pass through while stopped so GTA VI's
+        // native foot-walk-backwards animation works smoothly.
+        if is_bike && !parked {
+            lt = brake;
+        }
         out_lt = lt;
         out_rt = rt;
+    }
+
+    // Apply Launch Control throttle override on gamepad/wheel triggers too.
+    let lc_cap = f32_load(&LAUNCH_CAP_BITS);
+    if lc_cap.is_finite() && is_driver && !menu {
+        out_rt = out_rt.min(lc_cap.clamp(0.0, 1.0));
     }
 
     PadOut {
         buttons: out_buttons,
         left_trigger: out_lt,
         right_trigger: out_rt,
-        left_x,
+        left_x: eff_lx,
         left_y,
         right_x,
         right_y,
@@ -1144,9 +1542,16 @@ struct KeyboardSide {
     last_down: bool,
     last_toggle: bool,
     last_hud: bool,
+    last_park: bool,
     last_repair: bool,
+    last_sig_l: bool,
+    last_sig_r: bool,
+    last_cruise: bool,
+    last_cruise_up: bool,
+    last_cruise_down: bool,
     down_hold_since: Option<Instant>,
     down_park_fired: bool,
+    kb_soft: KbSoftThrottle,
 }
 
 impl KeyboardSide {
@@ -1156,9 +1561,16 @@ impl KeyboardSide {
             last_down: false,
             last_toggle: false,
             last_hud: false,
+            last_park: false,
             last_repair: false,
+            last_sig_l: false,
+            last_sig_r: false,
+            last_cruise: false,
+            last_cruise_up: false,
+            last_cruise_down: false,
             down_hold_since: None,
             down_park_fired: false,
+            kb_soft: KbSoftThrottle::new(),
         }
     }
 }
@@ -1178,8 +1590,21 @@ pub fn captures_key(vk: u8) -> bool {
     {
         return true;
     }
+    let is_driver = IS_DRIVER.load(Relaxed);
     let in_car = in_vehicle().unwrap_or_else(driving);
-    if !in_car || !kb_shifts_enabled() {
+    if in_any_veh
+        && is_driver
+        && !PHONE_OPEN.load(Relaxed)
+        && (vk == KB_SIG_LEFT.load(Relaxed) as u8
+            || vk == KB_SIG_RIGHT.load(Relaxed) as u8
+            || vk == KB_CRUISE.load(Relaxed) as u8
+            || (f32_load(&CRUISE_TARGET_MPS_BITS) > 1.0
+                && (vk == KB_CRUISE_UP.load(Relaxed) as u8
+                    || vk == KB_CRUISE_DOWN.load(Relaxed) as u8)))
+    {
+        return true;
+    }
+    if !in_car || !is_driver || !kb_shifts_enabled() {
         return false;
     }
     if vk == KB_TOGGLE.load(Relaxed) as u8 {
@@ -1188,13 +1613,14 @@ pub fn captures_key(vk: u8) -> bool {
     MANUAL.load(Relaxed)
         && (vk == KB_UP.load(Relaxed) as u8
             || vk == KB_DOWN.load(Relaxed) as u8
-            || vk == KB_CLUTCH.load(Relaxed) as u8)
+            || vk == KB_CLUTCH.load(Relaxed) as u8
+            || vk == KB_PARK.load(Relaxed) as u8)
 }
 
-/// Processes transmission & quick-repair keyboard bindings (`[`, `]`, `-`, `=`, `0`, `repair_key`).
-/// Returns the set of virtual keys to strip from the game on this reading.
-pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u8; 6] {
-    let mut strip = [0u8; 6];
+/// Processes transmission, turn signals, cruise control, soft throttle, and quick-repair keyboard
+/// bindings. Returns the set of virtual keys to strip from the game on this reading.
+pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u8; 12] {
+    let mut strip = [0u8; 12];
     let mut strip_n = 0usize;
     let mut push_strip = |vk: u8| {
         if vk != 0 && strip_n < strip.len() {
@@ -1211,36 +1637,91 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let vk_clutch = KB_CLUTCH.load(Relaxed) as u8;
     let vk_toggle = KB_TOGGLE.load(Relaxed) as u8;
     let vk_hud = KB_HUD_CYCLE.load(Relaxed) as u8;
+    let vk_park = KB_PARK.load(Relaxed) as u8;
     let vk_repair = KB_REPAIR.load(Relaxed) as u8;
+    let vk_sig_l = KB_SIG_LEFT.load(Relaxed) as u8;
+    let vk_sig_r = KB_SIG_RIGHT.load(Relaxed) as u8;
+    let vk_cruise = KB_CRUISE.load(Relaxed) as u8;
+    let vk_cruise_up = KB_CRUISE_UP.load(Relaxed) as u8;
+    let vk_cruise_down = KB_CRUISE_DOWN.load(Relaxed) as u8;
 
     let up_now = has(vk_up);
     let down_now = has(vk_down);
     let clutch_now = has(vk_clutch);
     let toggle_now = has(vk_toggle);
     let hud_now = has(vk_hud);
+    let park_now = has(vk_park);
     let repair_now = has(vk_repair);
+    let sig_l_now = has(vk_sig_l);
+    let sig_r_now = has(vk_sig_r);
+    let cruise_now = has(vk_cruise);
+    let cruise_up_now = has(vk_cruise_up);
+    let cruise_down_now = has(vk_cruise_down);
+    let w_now = has(b'W');
+    let s_now = has(b'S');
+    let space_now = has(0x20);
 
     let in_car_opt = in_vehicle();
+    let is_driver = IS_DRIVER.load(Relaxed);
     let is_driving = driving();
     let now_u64 = ms();
     let live_in_car = in_car_opt == Some(true) && !menu && (probe_fresh(now_u64) || is_driving);
-    let in_car = in_car_opt.unwrap_or(is_driving) && !menu;
+    let in_car = in_car_opt.unwrap_or(is_driving) && !menu && is_driver;
     let in_any_veh = in_any_vehicle() && !menu;
     let phone = PHONE_OPEN.load(Relaxed);
-    let active = (is_driving || live_in_car) && !menu && !phone;
+    let active = (is_driving || live_in_car) && !menu && !phone && is_driver;
     let manual = MANUAL.load(Relaxed);
+
+    if in_car && !phone {
+        if space_now {
+            HANDBRAKE_HELD.store(true, Relaxed);
+        }
+        if s_now {
+            // Ensure keyboard brake cancels cruise control immediately.
+            f32_store(&TRIGGERS[0], f32_load(&TRIGGERS[0]).max(0.5));
+        }
+    }
 
     let mut kb = KB_SIDE.lock().unwrap_or_else(PoisonError::into_inner);
     let up_edge = up_now && !kb.last_up;
     let down_edge = down_now && !kb.last_down;
     let toggle_edge = toggle_now && !kb.last_toggle;
     let hud_edge = hud_now && !kb.last_hud;
+    let park_edge = park_now && !kb.last_park;
     let repair_edge = repair_now && !kb.last_repair;
+    let sig_l_edge = sig_l_now && !kb.last_sig_l;
+    let sig_r_edge = sig_r_now && !kb.last_sig_r;
+    let cruise_edge = cruise_now && !kb.last_cruise;
+    let cruise_up_edge = cruise_up_now && !kb.last_cruise_up;
+    let cruise_down_edge = cruise_down_now && !kb.last_cruise_down;
     kb.last_up = up_now;
     kb.last_down = down_now;
     kb.last_toggle = toggle_now;
     kb.last_hud = hud_now;
+    kb.last_park = park_now;
     kb.last_repair = repair_now;
+    kb.last_sig_l = sig_l_now;
+    kb.last_sig_r = sig_r_now;
+    kb.last_cruise = cruise_now;
+    kb.last_cruise_up = cruise_up_now;
+    kb.last_cruise_down = cruise_down_now;
+
+    // Keyboard Soft Throttle: single W hold caps throttle; double-tap W unlocks 100%.
+    let kb_soft_cap = if in_car && !phone {
+        kb.kb_soft.step(
+            KB_SOFT_THROTTLE_ON.load(Relaxed),
+            w_now,
+            f32_load(&KB_SOFT_CAP_CFG_BITS),
+            now,
+        )
+    } else {
+        kb.kb_soft.reset();
+        None
+    };
+    f32_store(&KB_SOFT_CAP_BITS, kb_soft_cap.unwrap_or(f32::NAN));
+    if kb_soft_cap.is_some() {
+        SOFT_THROTTLE_BADGE.store(true, Relaxed);
+    }
 
     if repair_edge && in_any_veh {
         crate::fov::queue_repair_vehicle();
@@ -1254,6 +1735,42 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     }
     if hud_now && in_any_veh {
         push_strip(vk_hud);
+    }
+
+    // Turn signals & Cruise Control (work in both Auto and Manual modes for the driver).
+    if in_any_veh && is_driver && !phone {
+        if sig_l_edge {
+            SIG_LEFT_REQ.store(true, Relaxed);
+        }
+        if sig_l_now {
+            push_strip(vk_sig_l);
+        }
+        if sig_r_edge {
+            SIG_RIGHT_REQ.store(true, Relaxed);
+        }
+        if sig_r_now {
+            push_strip(vk_sig_r);
+        }
+        if cruise_edge {
+            CRUISE_TOGGLE_REQ.store(true, Relaxed);
+        }
+        if cruise_now {
+            push_strip(vk_cruise);
+        }
+        if f32_load(&CRUISE_TARGET_MPS_BITS) > 1.0 {
+            if cruise_up_edge {
+                CRUISE_STEP_REQ.fetch_add(1, Relaxed);
+            }
+            if cruise_down_edge {
+                CRUISE_STEP_REQ.fetch_sub(1, Relaxed);
+            }
+            if cruise_up_now {
+                push_strip(vk_cruise_up);
+            }
+            if cruise_down_now {
+                push_strip(vk_cruise_down);
+            }
+        }
     }
 
     if !kb_shifts_enabled() {
@@ -1277,11 +1794,17 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
         if down_edge {
             PENDING.fetch_sub(1, Relaxed);
         }
+        if park_edge {
+            PARK_TOGGLE_REQ.store(true, Relaxed);
+        }
         if up_now {
             push_strip(vk_up);
         }
         if down_now {
             push_strip(vk_down);
+        }
+        if park_now {
+            push_strip(vk_park);
         }
         if down_now && !up_now {
             let since = *kb.down_hold_since.get_or_insert(now);
@@ -1302,7 +1825,10 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
 
     let kb_clutch = clutch_now && manual && in_car && !phone;
     KB_CLUTCH_HELD.store(kb_clutch, Relaxed);
-    CLUTCH.store(CLUTCH_HELD.load(Relaxed) || kb_clutch, Relaxed);
+    CLUTCH.store(
+        CLUTCH_HELD.load(Relaxed) || kb_clutch || WHEEL_CLUTCH_HELD.load(Relaxed),
+        Relaxed,
+    );
     if kb_clutch {
         push_strip(vk_clutch);
     }
@@ -1743,8 +2269,10 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 b.driver_gear()
             };
             CURRENT_GEAR.store(i32::from(dg), Relaxed);
+            CURRENT_TOP_GEAR.store((b.top() - b.first + 1).max(1), Relaxed);
             f32_store(&CURRENT_RPM_BITS, rpm_f);
             f32_store(&CURRENT_TOP_RPM_BITS, top_rpm_f);
+            f32_store(&LAST_THROTTLE_BITS, throttle.clamp(0.0, 1.0));
             let shown = GearboxShown {
                 gear: dg,
                 manual: MANUAL.load(Relaxed),
@@ -1755,6 +2283,19 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             };
             if let Ok(mut slot) = SHOWN.lock() {
                 *slot = Some((shown, now));
+            }
+            // Apply keyboard soft throttle & launch control throttle caps even in Automatic mode!
+            let kb_cap = f32_load(&KB_SOFT_CAP_BITS);
+            let lc_cap = f32_load(&LAUNCH_CAP_BITS);
+            let mut capped_thr = throttle;
+            if kb_cap.is_finite() {
+                capped_thr = capped_thr.min(kb_cap);
+            }
+            if lc_cap.is_finite() {
+                capped_thr = capped_thr.min(lc_cap);
+            }
+            if capped_thr < throttle {
+                set_xmm_f32(regs, 1, capped_thr.max(0.0));
             }
         }
 
@@ -1828,6 +2369,9 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             };
 
             let req_park = PARK_REQ.swap(false, Relaxed);
+            let req_park_toggle = PARK_TOGGLE_REQ.swap(false, Relaxed);
+            let h_override = H_GEAR_TARGET.load(Relaxed);
+            let is_bike = IS_MOTORCYCLE.load(Relaxed);
             let mut pending = PENDING.swap(0, Relaxed);
             let mut is_parked = PARKED.load(Relaxed);
             let mut held = HELD.load(Relaxed);
@@ -1841,14 +2385,20 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 ));
             }
 
-            if req_park && speed <= STOPPED_SPEED_MS {
+            if req_park_toggle && speed <= STOPPED_SPEED_MS {
+                is_parked = !is_parked;
+                if !is_parked {
+                    held = b.first;
+                }
+                pending = 0;
+            } else if req_park && speed <= STOPPED_SPEED_MS {
                 is_parked = true;
                 pending = 0;
-            } else if is_parked && pending != 0 {
+            } else if is_parked && (pending != 0 || (h_override != i8::MIN && h_override != 0)) {
                 is_parked = false;
-                held = if pending > 0 {
+                held = if pending > 0 || h_override > 0 {
                     b.first
-                } else if b.reverse >= 0 && b.reverse < b.first {
+                } else if !is_bike && b.reverse >= 0 && b.reverse < b.first {
                     b.reverse
                 } else {
                     b.first
@@ -1858,8 +2408,10 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             PARKED.store(is_parked, Relaxed);
 
             if BRAKE_REVERSES.load(Relaxed)
+                && !is_bike
                 && !is_parked
                 && pending == 0
+                && h_override == i8::MIN
                 && b.reverse >= 0
                 && b.reverse < b.first
                 && !STALLED.load(Relaxed)
@@ -1873,11 +2425,27 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             }
 
             let over_rev = f32_load(&OVER_REV_BITS);
-            let (gear, refused) = if is_parked {
+            let mut h_neutral = false;
+            let (mut gear, refused) = if is_parked {
                 (b.first, 0)
+            } else if h_override != i8::MIN {
+                if h_override == 0 {
+                    h_neutral = true;
+                    (b.first, 0)
+                } else if h_override < 0 && !is_bike && b.reverse >= 0 && b.reverse < b.first {
+                    (b.reverse, 0)
+                } else {
+                    let target =
+                        (b.first + i32::from(h_override.max(1)) - 1).clamp(b.first, b.top());
+                    (target, 0)
+                }
             } else {
                 decide(&b, held, pending, over_rev, revs)
             };
+            // Motorcycles have no reverse gear: keep in 1st so holding LT uses native foot-reverse.
+            if is_bike && b.reverse >= 0 && gear == b.reverse {
+                gear = b.first;
+            }
 
             if !is_parked && pending > 0 && gear > b.engaged && SHIFT_THROTTLE_CUT.load(Relaxed) {
                 let cut_ms = u64::from(SHIFT_THROTTLE_CUT_MS.load(Relaxed));
@@ -1996,8 +2564,8 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             }
 
             let (highest, lowest) = limits(&b, gear);
-            let stopped_brake_decouple =
-                raw_brake_only && (speed <= STOPPED_SPEED_MS || false_reverse);
+            let stopped_brake_decouple = h_neutral
+                || (!is_bike && raw_brake_only && (speed <= STOPPED_SPEED_MS || false_reverse));
             saved = Some(Pinned {
                 gb,
                 highest: b.highest,
@@ -2099,9 +2667,13 @@ struct ProbeState {
     /// Vehicle (`ptr`, `handle`) this mod locked to its highest detail level.
     detail_veh: Option<(u64, u32)>,
     odometer_veh: Option<((u64, u32), u32, [u8; 8])>,
-    redline_sec: f32,
+    wear: SmartWearState,
     accum_damage_hp: f32,
     stall_sec: f32,
+    launch: LaunchControlState,
+    exhaust_pops: ExhaustPopState,
+    jake: JakeBrakeState,
+    cruise: CruiseState,
 }
 
 impl ProbeState {
@@ -2116,10 +2688,29 @@ impl ProbeState {
             brake_veh_handle: 0,
             detail_veh: None,
             odometer_veh: None,
-            redline_sec: 0.0,
+            wear: SmartWearState::new(),
             accum_damage_hp: 0.0,
             stall_sec: 0.0,
+            launch: LaunchControlState::new(),
+            exhaust_pops: ExhaustPopState::new(),
+            jake: JakeBrakeState::new(),
+            cruise: CruiseState::new(),
         }
+    }
+
+    fn reset_assists(&mut self) {
+        self.wear.reset();
+        self.accum_damage_hp = 0.0;
+        self.stall_sec = 0.0;
+        self.launch.reset();
+        self.exhaust_pops.reset();
+        self.jake.reset();
+        self.cruise.cancel();
+        f32_store(&CRUISE_TARGET_MPS_BITS, 0.0);
+        LAUNCH_STAGED.store(false, Relaxed);
+        LAUNCH_ACTIVE.store(false, Relaxed);
+        f32_store(&LAUNCH_CAP_BITS, f32::NAN);
+        JAKE_ACTIVE.store(false, Relaxed);
     }
 
     /// Keeps the vehicle the player is in at its highest detail level and releases the last one.
@@ -2187,7 +2778,7 @@ pub fn clear_stall_after_repair() {
     STALLED.store(false, Relaxed);
     PENDING_SHIFT_DAMAGE_MHP.store(0, Relaxed);
     if let Ok(mut st) = PROBE.try_lock() {
-        st.redline_sec = 0.0;
+        st.wear.reset();
         st.accum_damage_hp = 0.0;
         st.stall_sec = 0.0;
     }
@@ -2224,6 +2815,11 @@ pub fn main_thread_tick(base: usize) {
     if !unpaused || shop {
         crate::overlay_menu::close_if_open();
         st.release_brake_hold(base);
+        st.cruise.cancel();
+        f32_store(&CRUISE_TARGET_MPS_BITS, 0.0);
+        unsafe {
+            wheel::publish_telemetry(base, None, 0.0, speed, 0.0, 0.0, 0, false, true);
+        }
         return;
     }
 
@@ -2269,8 +2865,46 @@ pub fn main_thread_tick(base: usize) {
         crate::mirrors::tick_controls(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
         crate::fuel::tick(base, veh_opt.as_ref().map(|v| (v.ptr, v.handle)));
     }
-    let land_veh = veh_opt.filter(|v| v.is_land_geared);
+    // Turn signals (driver of any vehicle with indicators, preserving native corner auto-cancel).
+    if let Some(ref any_veh) = veh_opt
+        && any_veh.is_driver
+    {
+        let req_l = SIG_LEFT_REQ.swap(false, Relaxed);
+        let req_r = SIG_RIGHT_REQ.swap(false, Relaxed);
+        unsafe {
+            if req_l {
+                let was = veh_controls::indicator_on(base, any_veh.handle, false).unwrap_or(false);
+                if !was {
+                    veh_controls::set_hazards(base, any_veh.handle, false);
+                    veh_controls::set_indicator(base, any_veh.handle, true, false);
+                }
+                veh_controls::set_indicator(base, any_veh.handle, false, !was);
+            } else if req_r {
+                let was = veh_controls::indicator_on(base, any_veh.handle, true).unwrap_or(false);
+                if !was {
+                    veh_controls::set_hazards(base, any_veh.handle, false);
+                    veh_controls::set_indicator(base, any_veh.handle, false, false);
+                }
+                veh_controls::set_indicator(base, any_veh.handle, true, !was);
+            }
+            let l_on = veh_controls::indicator_on(base, any_veh.handle, false).unwrap_or(false);
+            let r_on = veh_controls::indicator_on(base, any_veh.handle, true).unwrap_or(false);
+            SIG_LEFT_ON.store(l_on, Relaxed);
+            SIG_RIGHT_ON.store(r_on, Relaxed);
+        }
+    } else {
+        SIG_LEFT_REQ.store(false, Relaxed);
+        SIG_RIGHT_REQ.store(false, Relaxed);
+        SIG_LEFT_ON.store(false, Relaxed);
+        SIG_RIGHT_ON.store(false, Relaxed);
+    }
+
+    // Passenger yield (NativeTransmission #67): yield all gearbox/assist/wheel control when not driver.
+    let is_driver = veh_opt.as_ref().is_none_or(|v| v.is_driver);
+    IS_DRIVER.store(is_driver, Relaxed);
+    let land_veh = veh_opt.filter(|v| v.is_land_geared && v.is_driver);
     let in_land = land_veh.is_some();
+    IS_MOTORCYCLE.store(land_veh.is_some_and(|v| v.is_motorcycle), Relaxed);
     ECS_GEARBOX.store(land_veh.map_or(0, |v| v.gearbox), Relaxed);
     IN_LAND_VEH.store(i8::from(in_land), Relaxed);
 
@@ -2278,9 +2912,7 @@ pub fn main_thread_tick(base: usize) {
         st.release_brake_hold(base);
         on_exit_vehicle();
         st.last_veh_ptr = 0;
-        st.redline_sec = 0.0;
-        st.accum_damage_hp = 0.0;
-        st.stall_sec = 0.0;
+        st.reset_assists();
     }
     st.last_in_land = in_land;
 
@@ -2289,6 +2921,10 @@ pub fn main_thread_tick(base: usize) {
         ENGINE_RUNNING.store(false, Relaxed);
         VEH_ENGINE_WAS_ON.store(false, Relaxed);
         st.release_brake_hold(base);
+        st.reset_assists();
+        unsafe {
+            wheel::publish_telemetry(base, None, dt, speed, 0.0, 0.0, 0, false, false);
+        }
         return;
     };
 
@@ -2301,9 +2937,7 @@ pub fn main_thread_tick(base: usize) {
         CONFIRM_HITS.store(0, Relaxed);
         VEH_ENGINE_WAS_ON.store(false, Relaxed);
         PLAYER_RESET_SEQ.fetch_add(1, Relaxed);
-        st.redline_sec = 0.0;
-        st.accum_damage_hp = 0.0;
-        st.stall_sec = 0.0;
+        st.reset_assists();
     }
     st.last_veh_ptr = veh.ptr;
 
@@ -2333,8 +2967,10 @@ pub fn main_thread_tick(base: usize) {
     } else {
         STOPPED_SPEED_MS + 0.1
     };
-    let want_stopped_brake =
-        manual_driving && brake_only && (speed <= stop_thresh || FALSE_REVERSE.load(Relaxed));
+    let want_stopped_brake = !veh.is_motorcycle
+        && manual_driving
+        && brake_only
+        && (speed <= stop_thresh || FALSE_REVERSE.load(Relaxed));
 
     // Native stopped brake hold + brake lights + Park handbrake.
     if parked || want_stopped_brake {
@@ -2364,17 +3000,187 @@ pub fn main_thread_tick(base: usize) {
         st.release_brake_hold(base);
     }
 
-    // Engine wear (manual mode only, floored at 10% engine health so car smokes without exploding).
+    let rpm_now = f32_load(&CURRENT_RPM_BITS);
+    let top_rpm_now = f32_load(&CURRENT_TOP_RPM_BITS);
+    let gear_now = CURRENT_GEAR.load(Relaxed);
+    let top_gear_now = CURRENT_TOP_GEAR.load(Relaxed);
+    let gas_now = rt.max(f32_load(&LAST_THROTTLE_BITS));
+    let clutch_now = CLUTCH.load(Relaxed);
+    let in_rev_now = !veh.is_motorcycle && IN_REVERSE.load(Relaxed);
+    let stalled_now = STALLED.load(Relaxed);
+
+    // Publish live telemetry for steering wheel FFB & 1:1 direct steering.
+    unsafe {
+        wheel::publish_telemetry(
+            base,
+            Some(&veh),
+            dt,
+            speed,
+            rpm_now,
+            top_rpm_now,
+            gear_now,
+            stalled_now,
+            false,
+        );
+    }
+
+    // Keyboard soft throttle ECS pedal write (works in both Auto and Manual modes).
+    let kb_soft_cap = f32_load(&KB_SOFT_CAP_BITS);
+    if kb_soft_cap.is_finite() && !parked {
+        unsafe {
+            veh_controls::write_pedal(base, veh.handle, false, kb_soft_cap, 60);
+        }
+    }
+
+    // Launch Control (2-step staging + traction launch ramp).
+    let lc_mode = match LAUNCH_MODE.load(Relaxed) {
+        1 => LaunchMode::Comfort,
+        2 => LaunchMode::Sport,
+        3 => LaunchMode::Aggressive,
+        _ => LaunchMode::Off,
+    };
+    let lc_out = st.launch.tick(
+        lc_mode,
+        dt,
+        speed,
+        rpm_now,
+        top_rpm_now,
+        gas_now,
+        lt,
+        clutch_now,
+        gear_now,
+        parked,
+        veh.is_electric,
+    );
+    LAUNCH_STAGED.store(lc_out.staged, Relaxed);
+    LAUNCH_ACTIVE.store(lc_out.launching, Relaxed);
+    f32_store(
+        &LAUNCH_CAP_BITS,
+        lc_out.throttle_override.unwrap_or(f32::NAN),
+    );
+    if let Some(cap) = lc_out.throttle_override {
+        unsafe {
+            veh_controls::write_pedal(base, veh.handle, false, cap, 50);
+        }
+    }
+
+    // Exhaust Pops (overrun lift-off, upshift, and 2-step bursts on ICE vehicles).
+    let pop_mode = match EXHAUST_POP_MODE.load(Relaxed) {
+        1 => ExhaustPopMode::Subtle,
+        2 => ExhaustPopMode::Sport,
+        3 => ExhaustPopMode::Loud,
+        _ => ExhaustPopMode::Off,
+    };
+    if let Some((hash, intensity)) = st.exhaust_pops.tick(
+        pop_mode,
+        dt,
+        rpm_now,
+        top_rpm_now,
+        gas_now,
+        gear_now,
+        lc_out.cut_pulse,
+        veh.is_electric,
+        veh.engine_running && !stalled_now,
+    ) {
+        unsafe {
+            veh_controls::trigger_exhaust_event(base, veh.handle, hash, intensity);
+        }
+    }
+
+    // Jake Brake (off-throttle diesel/ICE engine braking + pulsed exhaust lift rumble).
+    let jake_mode = match JAKE_MODE.load(Relaxed) {
+        1 => JakeBrakeMode::Trucks,
+        2 => JakeBrakeMode::All,
+        _ => JakeBrakeMode::Off,
+    };
+    let jake_out = st.jake.tick(
+        jake_mode,
+        f32_load(&JAKE_STRENGTH_BITS),
+        dt,
+        veh.is_heavy_truck,
+        veh.is_electric,
+        veh.engine_running && !stalled_now,
+        speed,
+        rpm_now,
+        top_rpm_now,
+        gas_now,
+        clutch_now,
+        parked,
+        in_rev_now,
+    );
+    JAKE_ACTIVE.store(jake_out.active, Relaxed);
+    if jake_out.active {
+        unsafe {
+            if !want_stopped_brake && !parked {
+                veh_controls::write_pedal(base, veh.handle, true, jake_out.brake_force, 60);
+            }
+            if let Some((hash, intensity)) = jake_out.sound_pulse {
+                veh_controls::trigger_exhaust_event(base, veh.handle, hash, intensity);
+            }
+        }
+    }
+
+    // Cruise Control (toggle, +/- 5 mph/kmh step, brake/handbrake/clutch/P/R cancel).
+    if CRUISE_TOGGLE_REQ.swap(false, Relaxed) {
+        if !parked && !in_rev_now && !clutch_now && !lt_held {
+            st.cruise.toggle(speed);
+        } else {
+            st.cruise.cancel();
+        }
+    }
+    let c_step = CRUISE_STEP_REQ.swap(0, Relaxed);
+    if c_step != 0 {
+        let unit_step = if SPEEDO_METRIC.load(Relaxed) {
+            5.0 / 3.6
+        } else {
+            5.0 / 2.236_936
+        };
+        st.cruise.step_target(c_step as f32 * unit_step);
+    }
+    let hb_now = HANDBRAKE_HELD.load(Relaxed);
+    if hb_now {
+        st.cruise.cancel();
+    }
+    if let Some(cc_thr) = st.cruise.tick(
+        dt,
+        speed,
+        lt,
+        clutch_now,
+        parked,
+        in_rev_now,
+        stalled_now,
+        veh.engine_running,
+    ) {
+        f32_store(
+            &CRUISE_TARGET_MPS_BITS,
+            st.cruise.target_mps().unwrap_or(0.0),
+        );
+        if gas_now < cc_thr {
+            unsafe {
+                veh_controls::write_pedal(base, veh.handle, false, cc_thr, 80);
+            }
+        }
+    } else {
+        f32_store(&CRUISE_TARGET_MPS_BITS, 0.0);
+    }
+
+    // Smarter engine wear (NativeTransmission #70: per-car redline threshold, EV/top-gear/coast
+    // exemptions, mechanical over-rev detection, floored at 10% engine health).
     let shift_u = PENDING_SHIFT_DAMAGE_MHP.swap(0, Relaxed);
     if manual_driving && ENGINE_DAMAGE.load(Relaxed) {
-        st.accum_damage_hp += compute_redline_damage_hp(
-            true,
-            f32_load(&ENGINE_DAMAGE_SCALE_BITS),
-            f32_load(&CURRENT_RPM_BITS),
-            f32_load(&CURRENT_TOP_RPM_BITS),
-            dt,
-            &mut st.redline_sec,
-        );
+        st.accum_damage_hp += st.wear.tick(SmartWearInput {
+            enabled: true,
+            scale: f32_load(&ENGINE_DAMAGE_SCALE_BITS),
+            rpm: rpm_now,
+            top_rpm: top_rpm_now,
+            dt_sec: dt,
+            gas: gas_now,
+            gear: gear_now,
+            top_gear: top_gear_now,
+            clutch: clutch_now,
+            parked,
+            is_electric: veh.is_electric,
+        });
         st.accum_damage_hp += shift_u as f32 * 1e-6;
         if st.accum_damage_hp >= 0.001 {
             if let Some(hp) = unsafe { veh_controls::get_engine_health(base, veh.ptr, veh.handle) }
@@ -2389,7 +3195,7 @@ pub fn main_thread_tick(base: usize) {
             st.accum_damage_hp = 0.0;
         }
     } else {
-        st.redline_sec = 0.0;
+        st.wear.reset();
         st.accum_damage_hp = 0.0;
     }
 
@@ -2624,7 +3430,7 @@ mod tests {
                 pad::RB,
                 pad::Y,
                 pad::LB,
-                [pad::RS, pad::LS, pad::UP],
+                [pad::RS, pad::LS, pad::UP, 0, 0, 0],
                 true,
             )
         };
@@ -2666,12 +3472,12 @@ mod tests {
             let at = 220 + 100 * i as u64;
             let _ = call(&mut side, pad::DOWN, at);
             let e1 = call(&mut side, pad::DOWN | btn, at + 20);
-            assert_eq!(e1.extra, [i == 0, i == 1, i == 2]);
+            assert_eq!(&e1.extra[..3], &[i == 0, i == 1, i == 2]);
             assert_eq!(e1.buttons & btn, 0);
             let e2 = call(&mut side, pad::DOWN | btn, at + 40);
-            assert_eq!(e2.extra, [false; 3]);
+            assert_eq!(&e2.extra[..3], &[false; 3]);
             let e3 = call(&mut side, btn, at + 60);
-            assert_eq!((e3.extra, e3.buttons & btn), ([false; 3], 0));
+            assert_eq!((&e3.extra[..3], e3.buttons & btn), (&[false; 3][..], 0));
             let _ = call(&mut side, 0, at + 80);
         }
     }
@@ -2753,6 +3559,79 @@ mod tests {
         assert_eq!(take_saved_drive_state(0x1000), None);
         assert_eq!(take_saved_drive_state(0x2000), Some(2));
         assert_eq!(take_saved_drive_state(0x2000), None);
+    }
+
+    #[test]
+    fn gamepad_cruise_double_taps_b_in_auto_and_ls_in_manual() {
+        let t = Instant::now();
+        let mut side = PadSide::new();
+        let run = |side: &mut PadSide, btns: u32, dt_ms: u64, manual: bool| {
+            step(
+                side,
+                btns,
+                t + Duration::from_millis(dt_ms),
+                true,
+                true,
+                manual,
+                true,
+                false,
+                (pad::B, pad::X),
+                pad::DOWN,
+                pad::B,
+                pad::RB,
+                0,
+                0,
+                [0; 6],
+                true,
+            )
+        };
+
+        // Auto mode: double-tap B toggles cruise without leaking B to the game.
+        let r1 = run(&mut side, pad::B, 0, false);
+        assert!(!r1.extra[5] && (r1.buttons & pad::B) == 0);
+        let r2 = run(&mut side, 0, 60, false);
+        assert!(!r2.extra[5] && (r2.buttons & pad::B) == 0);
+        let r3 = run(&mut side, pad::B, 140, false);
+        assert!(r3.extra[5], "second B tap in Auto should toggle cruise");
+        assert_eq!(r3.buttons & pad::B, 0, "second B tap must be swallowed");
+        let _ = run(&mut side, 0, 200, false);
+
+        // Auto mode: single tap B replays a pulse to the game after the double-tap window.
+        let _ = run(&mut side, pad::B, 600, false);
+        let _ = run(&mut side, 0, 660, false);
+        let r4 = run(&mut side, 0, 1000, false);
+        assert!(!r4.extra[5]);
+        assert_ne!(r4.buttons & pad::B, 0, "single tap B must replay to game");
+
+        // Manual mode: double-tap B shifts up twice and NEVER triggers cruise.
+        let _ = run(&mut side, pad::B, 1500, true);
+        let s1 = run(&mut side, 0, 1560, true);
+        let _ = run(&mut side, pad::B, 1620, true);
+        let s2 = run(&mut side, 0, 1680, true);
+        assert_eq!((s1.shift, s2.shift), (1, 1));
+        assert!(!s1.extra[5] && !s2.extra[5]);
+
+        // Manual mode: double-click LS (left stick) toggles cruise without honking.
+        let m1 = run(&mut side, pad::LS, 2000, true);
+        assert!(!m1.extra[5] && (m1.buttons & pad::LS) == 0);
+        let _ = run(&mut side, 0, 2060, true);
+        let m2 = run(&mut side, pad::LS, 2140, true);
+        assert!(
+            m2.extra[5],
+            "second LS click in Manual should toggle cruise"
+        );
+        assert_eq!(m2.buttons & pad::LS, 0, "second LS click must be swallowed");
+        let _ = run(&mut side, 0, 2200, true);
+
+        // Manual mode: holding LS > 220ms passes through so horn still works.
+        let _ = run(&mut side, pad::LS, 2600, true);
+        let hold = run(&mut side, pad::LS, 2900, true);
+        assert!(!hold.extra[5]);
+        assert_ne!(
+            hold.buttons & pad::LS,
+            0,
+            "held LS must pass through for horn"
+        );
     }
 
     #[test]

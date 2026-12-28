@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::dial::Colors as DialColors;
+use crate::drivetrain::{ExhaustPopMode, JakeBrakeMode, LaunchMode, PadSoftThrottleMode};
 use crate::fov::{MAX_DEG, MIN_DEG};
 use crate::manual_gearbox::pad;
 use crate::settings_file::{self, Part, Stamp};
+use crate::wheel::{self, WheelConfig, WheelGearMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoUnits {
@@ -315,6 +317,7 @@ pub struct Config {
     pub manual_key_clutch: u8,
     pub manual_key_toggle: u8,
     pub manual_key_hud_cycle: u8,
+    pub manual_key_park: u8,
     pub manual_over_rev_limit: f32,
     pub manual_idle_creep: bool,
     pub manual_creep_strength: f32,
@@ -326,6 +329,27 @@ pub struct Config {
     pub manual_stall_engine: bool,
     /// LT held at a standstill selects reverse; in reverse LT is the gas and RT the brake.
     pub manual_brake_reverses: bool,
+
+    // Driving assists & feel (launch control, exhaust pops, jake brake, soft throttle, cruise, turn signals)
+    pub launch_control: LaunchMode,
+    pub exhaust_pops: ExhaustPopMode,
+    pub jake_brake: JakeBrakeMode,
+    pub jake_brake_strength: f32,
+    pub kb_soft_throttle: bool,
+    pub kb_soft_throttle_cap: f32,
+    pub pad_soft_throttle: PadSoftThrottleMode,
+    pub pad_soft_throttle_cap: f32,
+    pub signal_left_key: u8,
+    pub signal_right_key: u8,
+    pub signal_left_button: u32,
+    pub signal_right_button: u32,
+    pub cruise_key: u8,
+    pub cruise_up_key: u8,
+    pub cruise_down_key: u8,
+    pub cruise_button: u32,
+
+    // Steering wheel, pedals, H-shifter, and Force Feedback
+    pub wheel: WheelConfig,
 
     // In-game settings overlay menu, quick repair, and sunvisor hotkeys
     pub menu_key: u8,
@@ -391,6 +415,7 @@ impl Default for Config {
             manual_key_clutch: key::MINUS,
             manual_key_toggle: key::EQUALS,
             manual_key_hud_cycle: b'0',
+            manual_key_park: b'P',
             manual_over_rev_limit: 1.15,
             manual_idle_creep: true,
             manual_creep_strength: 1.0,
@@ -401,6 +426,25 @@ impl Default for Config {
             manual_engine_damage_scale: 1.0,
             manual_stall_engine: false,
             manual_brake_reverses: false,
+
+            launch_control: LaunchMode::Off,
+            exhaust_pops: ExhaustPopMode::Off,
+            jake_brake: JakeBrakeMode::Off,
+            jake_brake_strength: 1.0,
+            kb_soft_throttle: false,
+            kb_soft_throttle_cap: 0.45,
+            pad_soft_throttle: PadSoftThrottleMode::Off,
+            pad_soft_throttle_cap: 0.45,
+            signal_left_key: 0xBC,  // ,
+            signal_right_key: 0xBE, // .
+            signal_left_button: 0,
+            signal_right_button: 0,
+            cruise_key: b'K',
+            cruise_up_key: 0x6B,   // NUM+
+            cruise_down_key: 0x6D, // NUM-
+            cruise_button: 0,
+
+            wheel: WheelConfig::default(),
 
             menu_key: key::F6,
             menu_button: pad::RB,
@@ -703,6 +747,339 @@ impl Config {
                         cfg.manual_key_hud_cycle = vk;
                     }
                 }
+                "manual_key_park" | "key_park" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.manual_key_park = vk;
+                    }
+                }
+                "launch_control" => {
+                    if let Some(m) = LaunchMode::parse(val) {
+                        cfg.launch_control = m;
+                    }
+                }
+                "exhaust_pops" => {
+                    if let Some(m) = ExhaustPopMode::parse(val) {
+                        cfg.exhaust_pops = m;
+                    }
+                }
+                "jake_brake" => {
+                    if let Some(m) = JakeBrakeMode::parse(val) {
+                        cfg.jake_brake = m;
+                    }
+                }
+                "jake_brake_strength" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.jake_brake_strength = v.clamp(0.2, 2.0);
+                    }
+                }
+                "kb_soft_throttle" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.kb_soft_throttle = b;
+                    }
+                }
+                "kb_soft_throttle_cap" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.kb_soft_throttle_cap = v.clamp(0.15, 0.90);
+                    }
+                }
+                "pad_soft_throttle" => {
+                    if let Some(m) = PadSoftThrottleMode::parse(val) {
+                        cfg.pad_soft_throttle = m;
+                    }
+                }
+                "pad_soft_throttle_cap" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.pad_soft_throttle_cap = v.clamp(0.15, 0.90);
+                    }
+                }
+                "signal_left_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.signal_left_key = vk;
+                    }
+                }
+                "signal_right_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.signal_right_key = vk;
+                    }
+                }
+                "signal_left_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.signal_left_button = b;
+                    }
+                }
+                "signal_right_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.signal_right_button = b;
+                    }
+                }
+                "cruise_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.cruise_key = vk;
+                    }
+                }
+                "cruise_up_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.cruise_up_key = vk;
+                    }
+                }
+                "cruise_down_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.cruise_down_key = vk;
+                    }
+                }
+                "cruise_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.cruise_button = b;
+                    }
+                }
+                "wheel_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.enabled = b;
+                    }
+                }
+                "wheel_steer_direct" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.steer_direct = b;
+                    }
+                }
+                "wheel_cabin_anim" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.cabin_wheel_anim = b;
+                    }
+                }
+                "wheel_range_deg" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.wheel_range_deg = v.clamp(180.0, 1080.0);
+                    }
+                }
+                "wheel_steer_deadzone" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.steer_deadzone = v.clamp(0.0, 0.20);
+                    }
+                }
+                "wheel_steer_linearity" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.steer_linearity = v.clamp(0.5, 2.0);
+                    }
+                }
+                "wheel_pedal_deadzone" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.pedal_deadzone = v.clamp(0.0, 0.20);
+                    }
+                }
+                "wheel_invert_steer" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.invert_steer = b;
+                    }
+                }
+                "wheel_invert_gas" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.invert_gas = b;
+                    }
+                }
+                "wheel_invert_brake" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.invert_brake = b;
+                    }
+                }
+                "wheel_invert_clutch" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.invert_clutch = b;
+                    }
+                }
+                "wheel_invert_handbrake" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.invert_handbrake = b;
+                    }
+                }
+                "wheel_axis_steer" => {
+                    if let Some(a) = wheel::parse_axis(val) {
+                        cfg.wheel.axis_steer = a;
+                    }
+                }
+                "wheel_axis_gas" => {
+                    if let Some(a) = wheel::parse_axis(val) {
+                        cfg.wheel.axis_gas = a;
+                    }
+                }
+                "wheel_axis_brake" => {
+                    if let Some(a) = wheel::parse_axis(val) {
+                        cfg.wheel.axis_brake = a;
+                    }
+                }
+                "wheel_axis_clutch" => {
+                    if let Some(a) = wheel::parse_axis(val) {
+                        cfg.wheel.axis_clutch = a;
+                    }
+                }
+                "wheel_axis_handbrake" => {
+                    if let Some(a) = wheel::parse_axis(val) {
+                        cfg.wheel.axis_handbrake = a;
+                    }
+                }
+                "wheel_gear_mode" => {
+                    if let Some(m) = WheelGearMode::parse(val) {
+                        cfg.wheel.gear_mode = m;
+                    }
+                }
+                "wheel_require_clutch" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.require_clutch = b;
+                    }
+                }
+                "wheel_clutch_threshold" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.clutch_threshold = v.clamp(0.15, 0.95);
+                    }
+                }
+                "wheel_btn_paddle_up" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_paddle_up = n;
+                    }
+                }
+                "wheel_btn_paddle_down" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_paddle_down = n;
+                    }
+                }
+                "wheel_btn_handbrake" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_handbrake = n;
+                    }
+                }
+                "wheel_btn_signal_left" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_signal_left = n;
+                    }
+                }
+                "wheel_btn_signal_right" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_signal_right = n;
+                    }
+                }
+                "wheel_btn_hazards" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_hazards = n;
+                    }
+                }
+                "wheel_btn_cruise" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_cruise = n;
+                    }
+                }
+                "wheel_btn_horn" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_horn = n;
+                    }
+                }
+                "wheel_btn_look_back" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.btn_look_back = n;
+                    }
+                }
+                "wheel_shifter_r" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[0] = n;
+                    }
+                }
+                "wheel_shifter_1" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[1] = n;
+                    }
+                }
+                "wheel_shifter_2" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[2] = n;
+                    }
+                }
+                "wheel_shifter_3" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[3] = n;
+                    }
+                }
+                "wheel_shifter_4" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[4] = n;
+                    }
+                }
+                "wheel_shifter_5" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[5] = n;
+                    }
+                }
+                "wheel_shifter_6" => {
+                    if let Some(n) = parse_wheel_btn(val) {
+                        cfg.wheel.shifter_btns[6] = n;
+                    }
+                }
+                "wheel_ffb_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.ffb_enabled = b;
+                    }
+                }
+                "wheel_ffb_invert" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.ffb_invert = b;
+                    }
+                }
+                "wheel_ffb_gain" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_gain = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_spring" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_spring = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_damper" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_damper = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_road" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_road = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_engine" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_engine = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_impact" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_impact = v.clamp(0.0, 1.0);
+                    }
+                }
                 "manual_over_rev_limit" | "over_rev_limit" => {
                     let lo = val.to_ascii_lowercase();
                     if matches!(lo.as_str(), "off" | "none" | "0" | "false") {
@@ -950,6 +1327,148 @@ impl Config {
             ("manual_key_clutch", key::name(cfg.manual_key_clutch)),
             ("manual_key_toggle", key::name(cfg.manual_key_toggle)),
             ("manual_key_hud_cycle", key::name(cfg.manual_key_hud_cycle)),
+            ("manual_key_park", key::name(cfg.manual_key_park)),
+            ("launch_control", cfg.launch_control.as_ini().to_owned()),
+            ("exhaust_pops", cfg.exhaust_pops.as_ini().to_owned()),
+            ("jake_brake", cfg.jake_brake.as_ini().to_owned()),
+            (
+                "jake_brake_strength",
+                settings_file::num(cfg.jake_brake_strength, 2),
+            ),
+            ("kb_soft_throttle", cfg.kb_soft_throttle.to_string()),
+            (
+                "kb_soft_throttle_cap",
+                settings_file::num(cfg.kb_soft_throttle_cap, 2),
+            ),
+            (
+                "pad_soft_throttle",
+                cfg.pad_soft_throttle.as_ini().to_owned(),
+            ),
+            (
+                "pad_soft_throttle_cap",
+                settings_file::num(cfg.pad_soft_throttle_cap, 2),
+            ),
+            ("signal_left_key", key::name(cfg.signal_left_key)),
+            ("signal_right_key", key::name(cfg.signal_right_key)),
+            (
+                "signal_left_button",
+                button_name(cfg.signal_left_button).to_owned(),
+            ),
+            (
+                "signal_right_button",
+                button_name(cfg.signal_right_button).to_owned(),
+            ),
+            ("cruise_key", key::name(cfg.cruise_key)),
+            ("cruise_up_key", key::name(cfg.cruise_up_key)),
+            ("cruise_down_key", key::name(cfg.cruise_down_key)),
+            ("cruise_button", button_name(cfg.cruise_button).to_owned()),
+            ("wheel_enabled", cfg.wheel.enabled.to_string()),
+            ("wheel_steer_direct", cfg.wheel.steer_direct.to_string()),
+            ("wheel_cabin_anim", cfg.wheel.cabin_wheel_anim.to_string()),
+            (
+                "wheel_range_deg",
+                settings_file::num(cfg.wheel.wheel_range_deg, 0),
+            ),
+            (
+                "wheel_steer_deadzone",
+                settings_file::num(cfg.wheel.steer_deadzone, 2),
+            ),
+            (
+                "wheel_steer_linearity",
+                settings_file::num(cfg.wheel.steer_linearity, 2),
+            ),
+            (
+                "wheel_pedal_deadzone",
+                settings_file::num(cfg.wheel.pedal_deadzone, 2),
+            ),
+            ("wheel_invert_steer", cfg.wheel.invert_steer.to_string()),
+            ("wheel_invert_gas", cfg.wheel.invert_gas.to_string()),
+            ("wheel_invert_brake", cfg.wheel.invert_brake.to_string()),
+            ("wheel_invert_clutch", cfg.wheel.invert_clutch.to_string()),
+            (
+                "wheel_invert_handbrake",
+                cfg.wheel.invert_handbrake.to_string(),
+            ),
+            (
+                "wheel_axis_steer",
+                wheel::axis_name(cfg.wheel.axis_steer).to_ascii_lowercase(),
+            ),
+            (
+                "wheel_axis_gas",
+                wheel::axis_name(cfg.wheel.axis_gas).to_ascii_lowercase(),
+            ),
+            (
+                "wheel_axis_brake",
+                wheel::axis_name(cfg.wheel.axis_brake).to_ascii_lowercase(),
+            ),
+            (
+                "wheel_axis_clutch",
+                wheel::axis_name(cfg.wheel.axis_clutch).to_ascii_lowercase(),
+            ),
+            (
+                "wheel_axis_handbrake",
+                wheel::axis_name(cfg.wheel.axis_handbrake).to_ascii_lowercase(),
+            ),
+            ("wheel_gear_mode", cfg.wheel.gear_mode.as_ini().to_owned()),
+            ("wheel_require_clutch", cfg.wheel.require_clutch.to_string()),
+            (
+                "wheel_clutch_threshold",
+                settings_file::num(cfg.wheel.clutch_threshold, 2),
+            ),
+            (
+                "wheel_btn_paddle_up",
+                fmt_wheel_btn(cfg.wheel.btn_paddle_up),
+            ),
+            (
+                "wheel_btn_paddle_down",
+                fmt_wheel_btn(cfg.wheel.btn_paddle_down),
+            ),
+            (
+                "wheel_btn_handbrake",
+                fmt_wheel_btn(cfg.wheel.btn_handbrake),
+            ),
+            (
+                "wheel_btn_signal_left",
+                fmt_wheel_btn(cfg.wheel.btn_signal_left),
+            ),
+            (
+                "wheel_btn_signal_right",
+                fmt_wheel_btn(cfg.wheel.btn_signal_right),
+            ),
+            ("wheel_btn_hazards", fmt_wheel_btn(cfg.wheel.btn_hazards)),
+            ("wheel_btn_cruise", fmt_wheel_btn(cfg.wheel.btn_cruise)),
+            ("wheel_btn_horn", fmt_wheel_btn(cfg.wheel.btn_horn)),
+            (
+                "wheel_btn_look_back",
+                fmt_wheel_btn(cfg.wheel.btn_look_back),
+            ),
+            ("wheel_shifter_r", fmt_wheel_btn(cfg.wheel.shifter_btns[0])),
+            ("wheel_shifter_1", fmt_wheel_btn(cfg.wheel.shifter_btns[1])),
+            ("wheel_shifter_2", fmt_wheel_btn(cfg.wheel.shifter_btns[2])),
+            ("wheel_shifter_3", fmt_wheel_btn(cfg.wheel.shifter_btns[3])),
+            ("wheel_shifter_4", fmt_wheel_btn(cfg.wheel.shifter_btns[4])),
+            ("wheel_shifter_5", fmt_wheel_btn(cfg.wheel.shifter_btns[5])),
+            ("wheel_shifter_6", fmt_wheel_btn(cfg.wheel.shifter_btns[6])),
+            ("wheel_ffb_enabled", cfg.wheel.ffb_enabled.to_string()),
+            ("wheel_ffb_invert", cfg.wheel.ffb_invert.to_string()),
+            ("wheel_ffb_gain", settings_file::num(cfg.wheel.ffb_gain, 2)),
+            (
+                "wheel_ffb_spring",
+                settings_file::num(cfg.wheel.ffb_spring, 2),
+            ),
+            (
+                "wheel_ffb_damper",
+                settings_file::num(cfg.wheel.ffb_damper, 2),
+            ),
+            ("wheel_ffb_road", settings_file::num(cfg.wheel.ffb_road, 2)),
+            (
+                "wheel_ffb_engine",
+                settings_file::num(cfg.wheel.ffb_engine, 2),
+            ),
+            (
+                "wheel_ffb_impact",
+                settings_file::num(cfg.wheel.ffb_impact, 2),
+            ),
             ("manual_idle_creep", cfg.manual_idle_creep.to_string()),
             (
                 "manual_creep_strength",
@@ -1044,6 +1563,26 @@ impl Config {
         let mut out = out_lines.join(newline);
         out.push_str(newline);
         Self::condense(&out, true)
+    }
+}
+
+fn parse_wheel_btn(val: &str) -> Option<u8> {
+    let lo = val.trim().to_ascii_lowercase();
+    if matches!(lo.as_str(), "0" | "off" | "none" | "false") {
+        return Some(0);
+    }
+    let digits = lo
+        .strip_prefix("btn")
+        .or_else(|| lo.strip_prefix('b'))
+        .unwrap_or(&lo);
+    digits.parse::<u8>().ok().filter(|&n| n <= 128)
+}
+
+fn fmt_wheel_btn(n: u8) -> String {
+    if n == 0 {
+        "off".to_owned()
+    } else {
+        n.to_string()
     }
 }
 
@@ -1186,6 +1725,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         manual_key_clutch: key::MINUS,
         manual_key_toggle: key::EQUALS,
         manual_key_hud_cycle: b'0',
+        manual_key_park: b'P',
         manual_over_rev_limit: 1.15,
         manual_idle_creep: true,
         manual_creep_strength: 1.0,
@@ -1196,6 +1736,62 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         manual_engine_damage_scale: 1.0,
         manual_stall_engine: false,
         manual_brake_reverses: false,
+        launch_control: LaunchMode::Off,
+        exhaust_pops: ExhaustPopMode::Off,
+        jake_brake: JakeBrakeMode::Off,
+        jake_brake_strength: 1.0,
+        kb_soft_throttle: false,
+        kb_soft_throttle_cap: 0.45,
+        pad_soft_throttle: PadSoftThrottleMode::Off,
+        pad_soft_throttle_cap: 0.45,
+        signal_left_key: 0xBC,
+        signal_right_key: 0xBE,
+        signal_left_button: 0,
+        signal_right_button: 0,
+        cruise_key: b'K',
+        cruise_up_key: 0x6B,
+        cruise_down_key: 0x6D,
+        cruise_button: 0,
+        wheel: WheelConfig {
+            enabled: false,
+            steer_direct: true,
+            cabin_wheel_anim: true,
+            wheel_range_deg: 900.0,
+            steer_deadzone: 0.01,
+            steer_linearity: 1.0,
+            pedal_deadzone: 0.02,
+            invert_steer: false,
+            invert_gas: true,
+            invert_brake: true,
+            invert_clutch: true,
+            invert_handbrake: false,
+            axis_steer: 0,
+            axis_gas: 1,
+            axis_brake: 5,
+            axis_clutch: 6,
+            axis_handbrake: -1,
+            gear_mode: WheelGearMode::Sequential,
+            require_clutch: false,
+            clutch_threshold: 0.55,
+            btn_paddle_up: 5,
+            btn_paddle_down: 6,
+            btn_handbrake: 2,
+            btn_signal_left: 0,
+            btn_signal_right: 0,
+            btn_hazards: 0,
+            btn_cruise: 0,
+            btn_horn: 0,
+            btn_look_back: 0,
+            shifter_btns: [0; 7],
+            ffb_enabled: true,
+            ffb_invert: false,
+            ffb_gain: 0.75,
+            ffb_spring: 0.60,
+            ffb_damper: 0.45,
+            ffb_road: 0.55,
+            ffb_engine: 0.35,
+            ffb_impact: 0.70,
+        },
         menu_key: key::F6,
         menu_button: pad::RB,
         repair_key: 0,

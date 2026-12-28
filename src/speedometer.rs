@@ -451,6 +451,7 @@ fn draw_assist_strip(
     pos_y: f32,
 ) {
     let hud = manual_gearbox::assist_hud();
+    let lamps = crate::wheel::physics::active_lamps();
     if !hud.signal_left
         && !hud.signal_right
         && hud.cruise_mps.is_none()
@@ -458,12 +459,17 @@ fn draw_assist_strip(
         && !hud.launch_active
         && !hud.jake_active
         && !hud.soft_throttle
+        && !lamps.abs
+        && !lamps.tcs
+        && !lamps.esp
+        && !lamps.lsd
+        && !lamps.awd
     {
         return;
     }
 
     let blink = (manual_gearbox::ms() / 420).is_multiple_of(2);
-    let mut badges: Vec<(String, [f32; 4])> = Vec::with_capacity(5);
+    let mut badges: Vec<(String, [f32; 4])> = Vec::with_capacity(8);
     if hud.signal_left {
         let a = if blink { 0.95 } else { 0.25 };
         badges.push(("<".to_owned(), [0.22, 0.96, 0.42, a]));
@@ -482,6 +488,21 @@ fn draw_assist_strip(
     }
     if hud.soft_throttle {
         badges.push(("SOFT".to_owned(), [0.55, 0.82, 1.0, 0.90]));
+    }
+    if lamps.abs {
+        badges.push(("ABS".to_owned(), [1.0, 0.82, 0.20, 0.95]));
+    }
+    if lamps.tcs {
+        badges.push(("TCS".to_owned(), [1.0, 0.62, 0.18, 0.95]));
+    }
+    if lamps.esp {
+        badges.push(("ESP".to_owned(), [1.0, 0.42, 0.20, 0.95]));
+    }
+    if lamps.lsd {
+        badges.push(("LSD".to_owned(), [0.45, 0.92, 0.68, 0.92]));
+    }
+    if lamps.awd {
+        badges.push(("AWD".to_owned(), [0.40, 0.80, 1.0, 0.92]));
     }
     if hud.signal_right {
         let a = if blink { 0.95 } else { 0.25 };

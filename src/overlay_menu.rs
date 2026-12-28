@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.5.0.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.5.1.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -681,6 +681,12 @@ enum ItemId {
     ExhaustPops,
     JakeBrake,
     JakeBrakeStrength,
+    AssistAbs,
+    AssistTcs,
+    AssistEsp,
+    AssistLsd,
+    AssistAwd,
+    PhysicsThrottleHook,
     KbSoftThrottle,
     KbSoftThrottleCap,
     PadSoftThrottle,
@@ -691,6 +697,8 @@ enum ItemId {
     WheelSteerDirect,
     WheelCabinAnim,
     WheelRangeDeg,
+    WheelSoftLockCar,
+    WheelSoftLockBike,
     WheelSteerLinearity,
     WheelSteerDeadzone,
     WheelPedalDeadzone,
@@ -698,13 +706,16 @@ enum ItemId {
     WheelRequireClutch,
     WheelClutchThreshold,
     WheelFfbEnabled,
+    WheelFfbModelRow,
     WheelFfbInvert,
     WheelFfbGain,
     WheelFfbSpring,
     WheelFfbDamper,
+    WheelFfbWobbleDamper,
     WheelFfbRoad,
     WheelFfbEngine,
     WheelFfbImpact,
+    SimHubUdpRow,
     WheelInvertSteer,
     WheelInvertGas,
     WheelInvertBrake,
@@ -808,6 +819,12 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(ExhaustPops),
             Item(JakeBrake),
             Item(JakeBrakeStrength),
+            Item(AssistAbs),
+            Item(AssistTcs),
+            Item(AssistEsp),
+            Item(AssistLsd),
+            Item(AssistAwd),
+            Item(PhysicsThrottleHook),
             Header("SOFT THROTTLE"),
             Item(KbSoftThrottle),
             Item(KbSoftThrottleCap),
@@ -832,6 +849,8 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(WheelSteerDirect),
             Item(WheelCabinAnim),
             Item(WheelRangeDeg),
+            Item(WheelSoftLockCar),
+            Item(WheelSoftLockBike),
             Item(WheelSteerLinearity),
             Item(WheelSteerDeadzone),
             Item(WheelPedalDeadzone),
@@ -840,13 +859,17 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(WheelClutchThreshold),
             Header("FORCE FEEDBACK (FFB)"),
             Item(WheelFfbEnabled),
+            Item(WheelFfbModelRow),
             Item(WheelFfbInvert),
             Item(WheelFfbGain),
             Item(WheelFfbSpring),
             Item(WheelFfbDamper),
+            Item(WheelFfbWobbleDamper),
             Item(WheelFfbRoad),
             Item(WheelFfbEngine),
             Item(WheelFfbImpact),
+            Header("EXTERNAL TELEMETRY"),
+            Item(SimHubUdpRow),
             Header("AXIS BINDINGS & INVERT"),
             Item(WheelBind(WheelBindTarget::AxisSteer)),
             Item(WheelInvertSteer),
@@ -2111,6 +2134,8 @@ fn is_slider_item(id: ItemId) -> bool {
         | KbSoftThrottleCap
         | PadSoftThrottleCap
         | WheelRangeDeg
+        | WheelSoftLockCar
+        | WheelSoftLockBike
         | WheelSteerLinearity
         | WheelSteerDeadzone
         | WheelPedalDeadzone
@@ -2118,6 +2143,7 @@ fn is_slider_item(id: ItemId) -> bool {
         | WheelFfbGain
         | WheelFfbSpring
         | WheelFfbDamper
+        | WheelFfbWobbleDamper
         | WheelFfbRoad
         | WheelFfbEngine
         | WheelFfbImpact
@@ -2252,6 +2278,24 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
             config::update_live(|c| c.wheel.wheel_range_deg = v, false);
             cfg_dirty = true;
         }
+        WheelSoftLockCar => {
+            let v = if f < 0.04 {
+                0.0
+            } else {
+                (((180.0 + f * 900.0) / 30.0).round() * 30.0).clamp(180.0, 1080.0)
+            };
+            config::update_live(|c| c.wheel.soft_lock_car_deg = v, false);
+            cfg_dirty = true;
+        }
+        WheelSoftLockBike => {
+            let v = if f < 0.04 {
+                0.0
+            } else {
+                (((90.0 + f * 450.0) / 15.0).round() * 15.0).clamp(90.0, 540.0)
+            };
+            config::update_live(|c| c.wheel.soft_lock_bike_deg = v, false);
+            cfg_dirty = true;
+        }
         WheelSteerLinearity => {
             let v = ((0.5 + f * 1.5) * 20.0).round() / 20.0;
             config::update_live(|c| c.wheel.steer_linearity = v.clamp(0.5, 2.0), false);
@@ -2285,6 +2329,11 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         WheelFfbDamper => {
             let v = (f * 20.0).round() / 20.0;
             config::update_live(|c| c.wheel.ffb_damper = v.clamp(0.0, 1.0), false);
+            cfg_dirty = true;
+        }
+        WheelFfbWobbleDamper => {
+            let v = (f * 20.0).round() / 20.0;
+            config::update_live(|c| c.wheel.ffb_wobble_damper = v.clamp(0.0, 1.0), false);
             cfg_dirty = true;
         }
         WheelFfbRoad => {
@@ -2892,6 +2941,42 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
         }
 
         // ---- WHEEL ----
+        AssistAbs => {
+            config::update_live(|c| c.physics_assists.abs = !c.physics_assists.abs, false);
+            cfg_dirty = true;
+        }
+        AssistTcs => {
+            config::update_live(
+                |c| {
+                    c.physics_assists.tcs = if step_dir >= 0 {
+                        c.physics_assists.tcs.next_cycle()
+                    } else {
+                        c.physics_assists.tcs.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        AssistEsp => {
+            config::update_live(|c| c.physics_assists.esp = !c.physics_assists.esp, false);
+            cfg_dirty = true;
+        }
+        AssistLsd => {
+            config::update_live(|c| c.physics_assists.lsd = !c.physics_assists.lsd, false);
+            cfg_dirty = true;
+        }
+        AssistAwd => {
+            config::update_live(|c| c.physics_assists.awd = !c.physics_assists.awd, false);
+            cfg_dirty = true;
+        }
+        PhysicsThrottleHook => {
+            config::update_live(
+                |c| c.physics_assists.physics_throttle = !c.physics_assists.physics_throttle,
+                false,
+            );
+            cfg_dirty = true;
+        }
         WheelEnabled => {
             config::update_live(|c| c.wheel.enabled = !c.wheel.enabled, false);
             cfg_dirty = true;
@@ -2912,6 +2997,38 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 |c| {
                     c.wheel.wheel_range_deg =
                         (c.wheel.wheel_range_deg + dir as f32 * 30.0).clamp(180.0, 1080.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelSoftLockCar if dir != 0 => {
+            config::update_live(
+                |c| {
+                    let cur = c.wheel.soft_lock_car_deg;
+                    c.wheel.soft_lock_car_deg = if cur < 180.0 && dir > 0 {
+                        360.0
+                    } else if cur <= 180.0 && dir < 0 {
+                        0.0
+                    } else {
+                        (cur + dir as f32 * 30.0).clamp(0.0, 1080.0)
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        WheelSoftLockBike if dir != 0 => {
+            config::update_live(
+                |c| {
+                    let cur = c.wheel.soft_lock_bike_deg;
+                    c.wheel.soft_lock_bike_deg = if cur < 90.0 && dir > 0 {
+                        180.0
+                    } else if cur <= 90.0 && dir < 0 {
+                        0.0
+                    } else {
+                        (cur + dir as f32 * 15.0).clamp(0.0, 540.0)
+                    };
                 },
                 false,
             );
@@ -2982,6 +3099,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(|c| c.wheel.ffb_enabled = !c.wheel.ffb_enabled, false);
             cfg_dirty = true;
         }
+        WheelFfbModelRow => {
+            config::update_live(|c| c.wheel.ffb_model = c.wheel.ffb_model.toggle(), false);
+            cfg_dirty = true;
+        }
         WheelFfbInvert => {
             config::update_live(|c| c.wheel.ffb_invert = !c.wheel.ffb_invert, false);
             cfg_dirty = true;
@@ -3019,6 +3140,17 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        WheelFfbWobbleDamper if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.wheel.ffb_wobble_damper =
+                        (((c.wheel.ffb_wobble_damper + dir as f32 * 0.05) * 20.0).round() / 20.0)
+                            .clamp(0.0, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
         WheelFfbRoad if dir != 0 => {
             config::update_live(
                 |c| {
@@ -3050,6 +3182,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 },
                 false,
             );
+            cfg_dirty = true;
+        }
+        SimHubUdpRow => {
+            config::update_live(|c| c.wheel.simhub_udp = !c.wheel.simhub_udp, false);
             cfg_dirty = true;
         }
         WheelInvertSteer => {
@@ -4113,6 +4249,27 @@ fn build_rows(
                 [0.40, 0.80, 1.0, 0.95],
                 cfg.pad_soft_throttle != crate::drivetrain::PadSoftThrottleMode::Cap,
             ),
+            AssistAbs => RowRender::toggle("Physics ABS", cfg.physics_assists.abs, false),
+            AssistTcs => RowRender::item(
+                "Physics TCS",
+                format!("< {} >", cfg.physics_assists.tcs.display_name()),
+                if cfg.physics_assists.tcs == wheel::TcsMode::Off {
+                    ValueTone::Off
+                } else {
+                    ValueTone::On
+                },
+                false,
+            ),
+            AssistEsp => {
+                RowRender::toggle("Physics ESP (Stability)", cfg.physics_assists.esp, false)
+            }
+            AssistLsd => RowRender::toggle("Viscous LSD", cfg.physics_assists.lsd, false),
+            AssistAwd => RowRender::toggle("Adaptive AWD", cfg.physics_assists.awd, false),
+            PhysicsThrottleHook => RowRender::toggle(
+                "Physics-Rate Throttle Hook",
+                cfg.physics_assists.physics_throttle,
+                false,
+            ),
 
             // ---- WHEEL ----
             WheelStatusRow => {
@@ -4120,20 +4277,29 @@ fn build_rows(
                 let (val, tone) = if !cfg.wheel.enabled {
                     ("Disabled (enable below)".to_owned(), ValueTone::Muted)
                 } else if ws.connected {
-                    let ffb_tag = if ws.ffb_capable { "FFB" } else { "No FFB" };
+                    let ffb_tag = if ws.ffb_capable {
+                        if ws.lut_loaded { "FFB+LUT" } else { "FFB" }
+                    } else {
+                        "No FFB"
+                    };
                     let aux_tag = if ws.aux_count > 0 {
                         format!(" +{}", ws.aux_count)
                     } else {
                         String::new()
                     };
+                    let surf_tag = if ws.tyre_model_live {
+                        format!(" {} {:.0}C", ws.surface.display_name(), ws.max_tyre_temp_c)
+                    } else {
+                        String::new()
+                    };
                     (
                         format!(
-                            "{}{aux_tag} [{ffb_tag}] S:{:+.0}% G:{:.0}% B:{:.0}% C:{:.0}%",
+                            "{}{aux_tag} [{ffb_tag}]{surf_tag} S:{:+.0}% G:{:.0}% B:{:.0}% C:{:.0}%",
                             ws.device_name,
                             ws.steer * 100.0,
                             ws.gas * 100.0,
                             ws.brake * 100.0,
-                            ws.clutch * 100.0
+                            ws.clutch * 100.0,
                         ),
                         ValueTone::On,
                     )
@@ -4157,6 +4323,36 @@ fn build_rows(
                 "Wheel Rotation Range",
                 format!("{:.0} deg", cfg.wheel.wheel_range_deg),
                 (cfg.wheel.wheel_range_deg - 180.0) / 900.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelSoftLockCar => RowRender::slider(
+                "Car Soft Lock",
+                if cfg.wheel.soft_lock_car_deg < 60.0 {
+                    "OFF (Full)".to_owned()
+                } else {
+                    format!("{:.0} deg", cfg.wheel.soft_lock_car_deg)
+                },
+                if cfg.wheel.soft_lock_car_deg < 60.0 {
+                    0.0
+                } else {
+                    (cfg.wheel.soft_lock_car_deg - 180.0) / 900.0
+                },
+                [0.25, 0.78, 1.0, 0.95],
+                !cfg.wheel.enabled,
+            ),
+            WheelSoftLockBike => RowRender::slider(
+                "Bike Soft Lock",
+                if cfg.wheel.soft_lock_bike_deg < 45.0 {
+                    "OFF (Full)".to_owned()
+                } else {
+                    format!("{:.0} deg", cfg.wheel.soft_lock_bike_deg)
+                },
+                if cfg.wheel.soft_lock_bike_deg < 45.0 {
+                    0.0
+                } else {
+                    (cfg.wheel.soft_lock_bike_deg - 90.0) / 450.0
+                },
                 [0.25, 0.78, 1.0, 0.95],
                 !cfg.wheel.enabled,
             ),
@@ -4204,6 +4400,12 @@ fn build_rows(
                 cfg.wheel.ffb_enabled,
                 !cfg.wheel.enabled,
             ),
+            WheelFfbModelRow => RowRender::item(
+                "FFB Physics Model",
+                format!("< {} >", cfg.wheel.ffb_model.display_name()),
+                ValueTone::Normal,
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
             WheelFfbInvert => RowRender::toggle(
                 "Invert FFB Direction",
                 cfg.wheel.ffb_invert,
@@ -4230,6 +4432,13 @@ fn build_rows(
                 [0.25, 0.78, 1.0, 0.95],
                 !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
             ),
+            WheelFfbWobbleDamper => RowRender::slider(
+                "Highway Wobble Damper",
+                format!("{}%", (cfg.wheel.ffb_wobble_damper * 100.0).round() as u32),
+                cfg.wheel.ffb_wobble_damper,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
             WheelFfbRoad => RowRender::slider(
                 "FFB Road / Offroad / Flat",
                 format!("{}%", (cfg.wheel.ffb_road * 100.0).round() as u32),
@@ -4250,6 +4459,11 @@ fn build_rows(
                 cfg.wheel.ffb_impact,
                 [0.95, 0.35, 0.30, 0.95],
                 !(cfg.wheel.enabled && cfg.wheel.ffb_enabled),
+            ),
+            SimHubUdpRow => RowRender::toggle(
+                format!("SimHub UDP (127.0.0.1:{})", cfg.wheel.simhub_port),
+                cfg.wheel.simhub_udp,
+                false,
             ),
             WheelInvertSteer => RowRender::toggle(
                 "  Invert Steering",
@@ -5596,12 +5810,28 @@ fn item_description(id: ItemId) -> &'static str {
         KbSoftThrottleCap => "Throttle cap used when holding W once with KB Soft Throttle on.",
         PadSoftThrottle => "Smooth progressive low-end curve or double-pull cap for Xbox/gamepads.",
         PadSoftThrottleCap => "Throttle cap used in Gamepad Soft Cap mode (double-pull RT = 100%).",
+        AssistAbs => "Physics-rate per-wheel ABS: releases locked wheels & flashes ABS badge.",
+        AssistTcs => {
+            "Physics-rate traction control: cuts throttle or brakes spinning driven wheels."
+        }
+        AssistEsp => "Stability control: counter-brakes corners on oversteer/understeer.",
+        AssistLsd => {
+            "Viscous limited-slip diff: shifts drive torque from spinning to gripping wheel."
+        }
+        AssistAwd => "Adaptive AWD: shifts torque between front & rear axles on slip or slide.",
+        PhysicsThrottleHook => {
+            "Runs launch control & TCS throttle cuts directly inside physics substeps."
+        }
         // WHEEL
-        WheelStatusRow => "Shows detected wheel, FFB status, and live steering/pedal readings.",
+        WheelStatusRow => {
+            "Shows detected wheel, FFB/LUT, live surface, tyre temp, and pedal readings."
+        }
         WheelEnabled => "Enables cross-platform steering wheel, pedals, H-shifter, and FFB.",
         WheelSteerDirect => "1:1 direct road-wheel steering hook (bypasses pad curve & assist).",
         WheelCabinAnim => "Turns the in-car steering wheel degree-for-degree with your wheel.",
         WheelRangeDeg => "Your wheel's physical lock-to-lock degrees (e.g. 900 deg for G29/T300).",
+        WheelSoftLockCar => "Optional FFB endstop wall for cars (OFF = full wheel rotation).",
+        WheelSoftLockBike => "Optional FFB endstop wall for motorcycles (default 180 deg).",
         WheelSteerLinearity => "1.00 = linear steering; >1.0 softens center, <1.0 sharpens center.",
         WheelSteerDeadzone => "Small center deadzone to prevent wobble on loose wheels.",
         WheelPedalDeadzone => "Low-end pedal deadzone to eliminate resting sensor noise.",
@@ -5613,15 +5843,26 @@ fn item_description(id: ItemId) -> &'static str {
         WheelFfbEnabled => {
             "Enables Force Feedback effects (Linux evdev EV_FF / Windows DirectInput8)."
         }
+        WheelFfbModelRow => {
+            "Real Tyre (ikt): live GTA VI tyre slip/force/load; Classic Road: synthetic caster."
+        }
         WheelFfbInvert => "Flip this if your wheel pulls away from center instead of centering.",
         WheelFfbGain => "Master Force Feedback motor strength ceiling.",
         WheelFfbSpring => "Self-aligning torque, pneumatic trail, slide & understeer rack feel.",
-        WheelFfbDamper => "Speed-progressive steering weight and low-speed parking scrub.",
-        WheelFfbRoad => "Road bumps, offroad gravel rumble, flat-tyre pull & wobble.",
+        WheelFfbDamper => {
+            "Speed-progressive steering weight, parking scrub, and engine-off weight."
+        }
+        WheelFfbWobbleDamper => "Speed-scaled viscous damper that stops hands-off highway weave.",
+        WheelFfbRoad => {
+            "FL/FR kerb kicks, per-surface rumble (gravel/dirt/sand/kerb), flat-tyre wobble."
+        }
         WheelFfbEngine => {
             "Engine RPM vibration, gear-shift kick, ABS pulse, and jump landing thump."
         }
         WheelFfbImpact => "Directional steering jolts from crashes and curb strikes.",
+        SimHubUdpRow => {
+            "Streams 70-float Codemasters UDP telemetry to SimHub dashboards & shakers."
+        }
         WheelInvertSteer | WheelInvertGas | WheelInvertBrake | WheelInvertClutch
         | WheelInvertHandbrake => "Flips axis direction if the pedal reads 100% when untouched.",
         WheelBind(t) if t.is_axis() => {

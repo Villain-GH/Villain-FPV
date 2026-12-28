@@ -10,7 +10,7 @@ use crate::drivetrain::{ExhaustPopMode, JakeBrakeMode, LaunchMode, PadSoftThrott
 use crate::fov::{MAX_DEG, MIN_DEG};
 use crate::manual_gearbox::pad;
 use crate::settings_file::{self, Part, Stamp};
-use crate::wheel::{self, WheelConfig, WheelGearMode};
+use crate::wheel::{self, PhysicsAssistConfig, TcsMode, WheelConfig, WheelFfbModel, WheelGearMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoUnits {
@@ -348,8 +348,10 @@ pub struct Config {
     pub cruise_down_key: u8,
     pub cruise_button: u32,
 
-    // Steering wheel, pedals, H-shifter, and Force Feedback
+    // Steering wheel, pedals, H-shifter, Force Feedback, and SimHub UDP
     pub wheel: WheelConfig,
+    // Physics-rate brake-pass & throttle driving assists
+    pub physics_assists: PhysicsAssistConfig,
 
     // In-game settings overlay menu, quick repair, and sunvisor hotkeys
     pub menu_key: u8,
@@ -445,6 +447,7 @@ impl Default for Config {
             cruise_button: 0,
 
             wheel: WheelConfig::default(),
+            physics_assists: PhysicsAssistConfig::default(),
 
             menu_key: key::F6,
             menu_button: pad::RB,
@@ -1080,6 +1083,87 @@ impl Config {
                         cfg.wheel.ffb_impact = v.clamp(0.0, 1.0);
                     }
                 }
+                "wheel_ffb_model" => {
+                    if let Some(m) = WheelFfbModel::parse(val) {
+                        cfg.wheel.ffb_model = m;
+                    }
+                }
+                "wheel_soft_lock_car_deg" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.soft_lock_car_deg = if v < 60.0 {
+                            0.0
+                        } else {
+                            v.clamp(180.0, 1080.0)
+                        };
+                    }
+                }
+                "wheel_soft_lock_bike_deg" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.soft_lock_bike_deg =
+                            if v < 45.0 { 0.0 } else { v.clamp(90.0, 540.0) };
+                    }
+                }
+                "wheel_ffb_wobble_damper" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.wheel.ffb_wobble_damper = v.clamp(0.0, 1.0);
+                    }
+                }
+                "wheel_ffb_lut_path" => {
+                    wheel::set_lut_path(val.trim());
+                }
+                "simhub_udp" | "codemasters_udp" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.wheel.simhub_udp = b;
+                    }
+                }
+                "simhub_udp_port" => {
+                    if let Ok(p) = val.parse::<u16>()
+                        && p >= 1024
+                    {
+                        cfg.wheel.simhub_port = p;
+                    }
+                }
+                "assist_abs" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.abs = b;
+                    }
+                }
+                "assist_abs_filter_native" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.abs_filter_native = b;
+                    }
+                }
+                "assist_tcs" => {
+                    if let Some(m) = TcsMode::parse(val) {
+                        cfg.physics_assists.tcs = m;
+                    }
+                }
+                "assist_esp" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.esp = b;
+                    }
+                }
+                "assist_lsd" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.lsd = b;
+                    }
+                }
+                "assist_awd" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.awd = b;
+                    }
+                }
+                "physics_throttle_hook" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.physics_assists.physics_throttle = b;
+                    }
+                }
                 "manual_over_rev_limit" | "over_rev_limit" => {
                     let lo = val.to_ascii_lowercase();
                     if matches!(lo.as_str(), "off" | "none" | "0" | "false") {
@@ -1469,6 +1553,35 @@ impl Config {
                 "wheel_ffb_impact",
                 settings_file::num(cfg.wheel.ffb_impact, 2),
             ),
+            ("wheel_ffb_model", cfg.wheel.ffb_model.as_ini().to_owned()),
+            (
+                "wheel_soft_lock_car_deg",
+                settings_file::num(cfg.wheel.soft_lock_car_deg, 0),
+            ),
+            (
+                "wheel_soft_lock_bike_deg",
+                settings_file::num(cfg.wheel.soft_lock_bike_deg, 0),
+            ),
+            (
+                "wheel_ffb_wobble_damper",
+                settings_file::num(cfg.wheel.ffb_wobble_damper, 2),
+            ),
+            ("wheel_ffb_lut_path", wheel::lut_path()),
+            ("simhub_udp", cfg.wheel.simhub_udp.to_string()),
+            ("simhub_udp_port", cfg.wheel.simhub_port.to_string()),
+            ("assist_abs", cfg.physics_assists.abs.to_string()),
+            (
+                "assist_abs_filter_native",
+                cfg.physics_assists.abs_filter_native.to_string(),
+            ),
+            ("assist_tcs", cfg.physics_assists.tcs.as_ini().to_owned()),
+            ("assist_esp", cfg.physics_assists.esp.to_string()),
+            ("assist_lsd", cfg.physics_assists.lsd.to_string()),
+            ("assist_awd", cfg.physics_assists.awd.to_string()),
+            (
+                "physics_throttle_hook",
+                cfg.physics_assists.physics_throttle.to_string(),
+            ),
             ("manual_idle_creep", cfg.manual_idle_creep.to_string()),
             (
                 "manual_creep_strength",
@@ -1757,6 +1870,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
             steer_direct: true,
             cabin_wheel_anim: true,
             wheel_range_deg: 900.0,
+            soft_lock_car_deg: 0.0,
+            soft_lock_bike_deg: 180.0,
             steer_deadzone: 0.01,
             steer_linearity: 1.0,
             pedal_deadzone: 0.02,
@@ -1784,13 +1899,26 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
             btn_look_back: 0,
             shifter_btns: [0; 7],
             ffb_enabled: true,
+            ffb_model: WheelFfbModel::TyreIkt,
             ffb_invert: false,
             ffb_gain: 0.75,
             ffb_spring: 0.60,
             ffb_damper: 0.45,
+            ffb_wobble_damper: 0.35,
             ffb_road: 0.55,
             ffb_engine: 0.35,
             ffb_impact: 0.70,
+            simhub_udp: false,
+            simhub_port: 20777,
+        },
+        physics_assists: PhysicsAssistConfig {
+            abs: false,
+            abs_filter_native: true,
+            tcs: TcsMode::Off,
+            esp: false,
+            lsd: false,
+            awd: false,
+            physics_throttle: true,
         },
         menu_key: key::F6,
         menu_button: pad::RB,

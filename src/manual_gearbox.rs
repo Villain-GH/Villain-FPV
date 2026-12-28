@@ -2818,8 +2818,13 @@ pub fn main_thread_tick(base: usize) {
         st.cruise.cancel();
         f32_store(&CRUISE_TARGET_MPS_BITS, 0.0);
         unsafe {
-            wheel::publish_telemetry(base, None, 0.0, speed, 0.0, 0.0, 0, false, true);
+            wheel::publish_telemetry(
+                base, None, 0.0, speed, 0.0, 0.0, 0, 6, 0.0, 0.0, false, false, false, true,
+            );
         }
+        wheel::physics::publish_launch_throttle_cap(None);
+        wheel::physics::publish_engine_brake(0.0);
+        wheel::physics::publish_shift_throttle(None);
         return;
     }
 
@@ -2922,8 +2927,28 @@ pub fn main_thread_tick(base: usize) {
         VEH_ENGINE_WAS_ON.store(false, Relaxed);
         st.release_brake_hold(base);
         st.reset_assists();
+        wheel::physics::publish_launch_throttle_cap(None);
+        wheel::physics::publish_engine_brake(0.0);
+        wheel::physics::publish_shift_throttle(None);
+        // Pass watercraft to wheel telemetry so Boat Water FFB works when piloting a boat.
+        let boat_veh = veh_opt.filter(|v| v.is_driver && matches!(v.veh_type, 13 | 14));
         unsafe {
-            wheel::publish_telemetry(base, None, dt, speed, 0.0, 0.0, 0, false, false);
+            wheel::publish_telemetry(
+                base,
+                boat_veh.as_ref(),
+                dt,
+                speed,
+                0.0,
+                0.0,
+                0,
+                1,
+                0.0,
+                0.0,
+                false,
+                false,
+                false,
+                false,
+            );
         }
         return;
     };
@@ -3009,7 +3034,8 @@ pub fn main_thread_tick(base: usize) {
     let in_rev_now = !veh.is_motorcycle && IN_REVERSE.load(Relaxed);
     let stalled_now = STALLED.load(Relaxed);
 
-    // Publish live telemetry for steering wheel FFB & 1:1 direct steering.
+    // Publish live telemetry for steering wheel FFB, 1:1 steering, physics assists, and SimHub UDP.
+    let hb_for_tel = HANDBRAKE_HELD.load(Relaxed);
     unsafe {
         wheel::publish_telemetry(
             base,
@@ -3019,6 +3045,11 @@ pub fn main_thread_tick(base: usize) {
             rpm_now,
             top_rpm_now,
             gear_now,
+            top_gear_now,
+            gas_now,
+            lt,
+            clutch_now,
+            hb_for_tel,
             stalled_now,
             false,
         );
@@ -3058,6 +3089,7 @@ pub fn main_thread_tick(base: usize) {
         &LAUNCH_CAP_BITS,
         lc_out.throttle_override.unwrap_or(f32::NAN),
     );
+    wheel::physics::publish_launch_throttle_cap(lc_out.throttle_override);
     if let Some(cap) = lc_out.throttle_override {
         unsafe {
             veh_controls::write_pedal(base, veh.handle, false, cap, 50);
@@ -3110,6 +3142,7 @@ pub fn main_thread_tick(base: usize) {
     );
     JAKE_ACTIVE.store(jake_out.active, Relaxed);
     if jake_out.active {
+        wheel::physics::publish_engine_brake((jake_out.brake_force * 0.45).clamp(0.0, 0.45));
         unsafe {
             if !want_stopped_brake && !parked {
                 veh_controls::write_pedal(base, veh.handle, true, jake_out.brake_force, 60);
@@ -3118,6 +3151,8 @@ pub fn main_thread_tick(base: usize) {
                 veh_controls::trigger_exhaust_event(base, veh.handle, hash, intensity);
             }
         }
+    } else {
+        wheel::physics::publish_engine_brake(0.0);
     }
 
     // Cruise Control (toggle, +/- 5 mph/kmh step, brake/handbrake/clutch/P/R cancel).

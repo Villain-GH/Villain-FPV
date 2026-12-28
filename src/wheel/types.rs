@@ -84,6 +84,44 @@ pub fn parse_axis(s: &str) -> Option<i8> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WheelFfbModel {
+    #[default]
+    TyreIkt,
+    ClassicRoad,
+}
+
+impl WheelFfbModel {
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::TyreIkt => "tyre",
+            Self::ClassicRoad => "classic",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::TyreIkt => "Real Tyre (ikt)",
+            Self::ClassicRoad => "Classic Road",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "tyre" | "tire" | "ikt" | "physics" | "real" => Self::TyreIkt,
+            "classic" | "road" | "legacy" => Self::ClassicRoad,
+            _ => return None,
+        })
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::TyreIkt => Self::ClassicRoad,
+            Self::ClassicRoad => Self::TyreIkt,
+        }
+    }
+}
+
 /// Complete wheel, pedal, shifter, and FFB settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelConfig {
@@ -91,6 +129,8 @@ pub struct WheelConfig {
     pub steer_direct: bool,
     pub cabin_wheel_anim: bool,
     pub wheel_range_deg: f32,
+    pub soft_lock_car_deg: f32,
+    pub soft_lock_bike_deg: f32,
     pub steer_deadzone: f32,
     pub steer_linearity: f32,
     pub pedal_deadzone: f32,
@@ -120,13 +160,17 @@ pub struct WheelConfig {
     /// `[R, 1, 2, 3, 4, 5, 6]` 1-based button numbers (`0` = unassigned).
     pub shifter_btns: [u8; 7],
     pub ffb_enabled: bool,
+    pub ffb_model: WheelFfbModel,
     pub ffb_invert: bool,
     pub ffb_gain: f32,
     pub ffb_spring: f32,
     pub ffb_damper: f32,
+    pub ffb_wobble_damper: f32,
     pub ffb_road: f32,
     pub ffb_engine: f32,
     pub ffb_impact: f32,
+    pub simhub_udp: bool,
+    pub simhub_port: u16,
 }
 
 impl Default for WheelConfig {
@@ -136,6 +180,8 @@ impl Default for WheelConfig {
             steer_direct: true,
             cabin_wheel_anim: true,
             wheel_range_deg: 900.0,
+            soft_lock_car_deg: 0.0,
+            soft_lock_bike_deg: 180.0,
             steer_deadzone: 0.01,
             steer_linearity: 1.0,
             pedal_deadzone: 0.02,
@@ -163,13 +209,17 @@ impl Default for WheelConfig {
             btn_look_back: 0,
             shifter_btns: [0; 7],
             ffb_enabled: true,
+            ffb_model: WheelFfbModel::TyreIkt,
             ffb_invert: false,
             ffb_gain: 0.75,
             ffb_spring: 0.60,
             ffb_damper: 0.45,
+            ffb_wobble_damper: 0.35,
             ffb_road: 0.55,
             ffb_engine: 0.35,
             ffb_impact: 0.70,
+            simhub_udp: false,
+            simhub_port: super::telemetry_udp::DEFAULT_PORT,
         }
     }
 }
@@ -219,8 +269,12 @@ pub struct WheelTelemetry {
     pub top_rpm: f32,
     pub gear: i32,
     pub stalled: bool,
+    pub engine_running: bool,
     pub is_electric: bool,
+    pub is_motorcycle: bool,
+    pub is_boat: bool,
     /// Vehicle chassis dynamics (derived from entity pose + velocity delta).
+    pub vel_right: f32,
     pub lateral_g: f32,
     pub long_g: f32,
     pub vert_g: f32,
@@ -228,9 +282,30 @@ pub struct WheelTelemetry {
     /// Wheel contact & surface telemetry (from drivetrain sim `S` when available).
     pub airborne: bool,
     pub offroad: bool,
+    pub surface: super::surface::SurfaceKind,
     pub road_bump: f32,
     pub flat_front_bias: f32,
     pub flat_tyre_level: f32,
+    /// Real GTA VI tyre model data (from `W+0xb60..+0xbe0` and `0x4ea9610` hook).
+    pub tyre_valid: bool,
+    /// Mean signed front lateral slip angle (rad).
+    pub front_slip_rad: f32,
+    /// Mean front tyre peak lateral slip angle (rad).
+    pub front_peak_slip_rad: f32,
+    /// Mean front lateral tyre force (`N`) from `0x4ea9610` hook.
+    pub front_force_lat: f32,
+    /// Maximum front normal load (`N`, `W+0xbbc`).
+    pub front_load_max: f32,
+    /// Learnt steered-wheel rest load (`N`) for weight transfer scaling.
+    pub steered_rest_load: f32,
+    /// Mean steered-tyre grip ratio (`~1.0` on road, `<1.0` offroad).
+    pub tyre_grip: f32,
+    /// Front-right minus front-left suspension compression speed (`m/s`) for kerb kicks.
+    pub front_comp_speed_diff: f32,
+    /// True while brake-pass ABS is actively releasing a locked wheel.
+    pub abs_active: bool,
+    /// Peak tyre temperature across wheels (°C).
+    pub max_tyre_temp_c: f32,
     /// Instantaneous crash velocity change and lateral side sign (`-1..=1`).
     pub impact_delta: f32,
     pub impact_side: f32,

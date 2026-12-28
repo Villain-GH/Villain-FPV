@@ -39,6 +39,14 @@ const RVA_PART_ANIMS: usize = 0x4fc_ff50;
 /// `(anim, target, speed)`. A speed of zero goes straight to the target.
 const RVA_SET_PART_ANIM: usize = 0x90_13e0;
 const RVA_BONE_DATA: usize = 0x4da_1090;
+/// Vehicle break-hide table (`Struct_400a266a`) and `crSkeleton` / `fragCacheEntry` hide-flag
+/// clears used to restore dependent bones (such as the rearview mirror) that `SET_VEHICLE_FIXED`
+/// leaves permanently hidden with latched flag `0x01`.
+const RVA_BREAK_HIDE_COMP: usize = 0x4fe_37f0;
+const RVA_BREAK_HIDE_TYPE: usize = 0x6c4_00c0;
+const RVA_CLEAR_BONE_SUBTREE: usize = 0x4da_cb30;
+const RVA_PART_CLEAR_FLAG: usize = 0x4da_cc50;
+const RVA_BITBUF_CLEAR_BIT: usize = 0x19b_86a0;
 
 const PROLOGUE_GET_SKELETON: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
 const PROLOGUE_ECS_LOOKUP: [u8; 8] = [0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15];
@@ -55,6 +63,10 @@ const PROLOGUE_WINDOW_ANIM_OBJ: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xe8, 0
 const PROLOGUE_PART_ANIMS: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
 const PROLOGUE_SET_PART_ANIM: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0xc5, 0xfa, 0x10];
 const PROLOGUE_BONE_DATA: [u8; 8] = [0x41, 0xc7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45];
+const PROLOGUE_BREAK_HIDE_COMP: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
+const PROLOGUE_CLEAR_BONE_SUBTREE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
+const PROLOGUE_PART_CLEAR_FLAG: [u8; 8] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83];
+const PROLOGUE_BITBUF_CLEAR_BIT: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48];
 
 /// Folds both side mirrors: 0 is open, 1 is folded. The game folds them when the car is locked.
 const MIRROR_FOLD_ANIM: u32 = 0xb668_e5d5;
@@ -514,6 +526,11 @@ static SEAT_COMP_OK: AtomicBool = AtomicBool::new(false);
 static WINDOW_STATE_OK: AtomicBool = AtomicBool::new(false);
 static FOLD_OK: AtomicBool = AtomicBool::new(false);
 static REST_POSE_OK: AtomicBool = AtomicBool::new(false);
+static BREAK_HIDE_COMP_OK: AtomicBool = AtomicBool::new(false);
+static CLEAR_SUBTREE_OK: AtomicBool = AtomicBool::new(false);
+static PART_CLEAR_OK: AtomicBool = AtomicBool::new(false);
+static BITBUF_CLEAR_OK: AtomicBool = AtomicBool::new(false);
+static REPAIR_UNHIDE_TICKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static STATE: Mutex<MirrorState> = Mutex::new(MirrorState::new());
@@ -561,9 +578,22 @@ pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
         FOLD_OK.store(fold_ok, Ordering::Release);
         let rest_ok = crate::read_mem::<[u8; 8]>(base + RVA_BONE_DATA) == Some(PROLOGUE_BONE_DATA);
         REST_POSE_OK.store(rest_ok, Ordering::Release);
+        let break_hide_ok = crate::read_mem::<[u8; 8]>(base + RVA_BREAK_HIDE_COMP)
+            == Some(PROLOGUE_BREAK_HIDE_COMP);
+        BREAK_HIDE_COMP_OK.store(break_hide_ok, Ordering::Release);
+        let clear_subtree_ok = crate::read_mem::<[u8; 8]>(base + RVA_CLEAR_BONE_SUBTREE)
+            == Some(PROLOGUE_CLEAR_BONE_SUBTREE);
+        CLEAR_SUBTREE_OK.store(clear_subtree_ok, Ordering::Release);
+        let part_clear_ok = crate::read_mem::<[u8; 8]>(base + RVA_PART_CLEAR_FLAG)
+            == Some(PROLOGUE_PART_CLEAR_FLAG);
+        PART_CLEAR_OK.store(part_clear_ok, Ordering::Release);
+        let bitbuf_clear_ok = crate::read_mem::<[u8; 8]>(base + RVA_BITBUF_CLEAR_BIT)
+            == Some(PROLOGUE_BITBUF_CLEAR_BIT);
+        BITBUF_CLEAR_OK.store(bitbuf_clear_ok, Ordering::Release);
+        let repair_unhide_ok = clear_subtree_ok || part_clear_ok || bitbuf_clear_ok;
         READY.store(true, Ordering::Release);
         crate::log(&format!(
-            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} window_state={win_state_ok} win_state={win_state_ok} fold={fold_ok} rest_pose={rest_ok})"
+            "mirrors: crSkeleton mirror/sunvisor control ready (seat_detect={seat_ok} window_state={win_state_ok} win_state={win_state_ok} fold={fold_ok} rest_pose={rest_ok} repair_unhide={repair_unhide_ok})"
         ));
     } else {
         crate::log("mirrors: crSkeleton prologue mismatch (disabled)");
@@ -571,8 +601,10 @@ pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
     ok
 }
 
-/// Forces all active mirror/visor bones to flush on the next ticks (e.g. after vehicle repair).
+/// Forces all active mirror/visor bones to flush on the next ticks (e.g. after vehicle repair)
+/// and schedules unhiding of break-hidden dependent bones once ECS repair jobs drain.
 pub fn mark_dirty() {
+    REPAIR_UNHIDE_TICKS.store(8, Ordering::Release);
     if let Ok(mut st) = STATE.try_lock() {
         for bs in &mut st.bones {
             if bs.applied {
@@ -838,6 +870,7 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32, engine_on
 
     // Refresh bone lookup whenever vehicle or skeleton pointer changes.
     if st.veh_ptr != veh_ptr || st.skel_ptr != skel {
+        REPAIR_UNHIDE_TICKS.store(0, Ordering::Release);
         IN_VEHICLE.store(true, Ordering::Release);
         st.veh_ptr = veh_ptr;
         st.model_hash = model_hash;
@@ -959,6 +992,23 @@ pub unsafe fn tick_vehicle(base: usize, veh_ptr: u64, model_hash: u32, engine_on
     } else {
         (st.visor_r_t - step).max(0.0)
     };
+
+    let unhide_left = REPAIR_UNHIDE_TICKS.load(Ordering::Acquire);
+    if unhide_left > 0 {
+        REPAIR_UNHIDE_TICKS.store(unhide_left - 1, Ordering::Release);
+        unsafe {
+            unhide_repaired_bones(
+                title_base,
+                veh_ptr,
+                skel,
+                buf,
+                total_bones,
+                active_slots,
+                frag_inst,
+                &st.bones,
+            );
+        }
+    }
 
     unsafe { apply_bones(&mut st, skel, frag_inst, title_base, dt) };
 }
@@ -1316,7 +1366,7 @@ unsafe fn apply_bones(
 
     for i in 0..5 {
         let bs = &mut st.bones[i];
-        if bs.bone_idx < 0 || bs.slot < 0 || (bs.slot as i32) >= active_slots {
+        if bs.bone_idx < 0 || bs.bone_idx >= total_bones {
             continue;
         }
         let cur_slot =
@@ -1325,6 +1375,9 @@ unsafe fn apply_bones(
             bs.slot = cur_slot;
             bs.reset_frames = 0;
             bs.applied = false;
+            continue;
+        }
+        if bs.slot < 0 || (bs.slot as i32) >= active_slots {
             continue;
         }
         let mut live_mirror = NO_TURN;
@@ -1463,6 +1516,274 @@ unsafe fn apply_bones(
     if let Some(msg) = log_first {
         st.logged_first_apply = true;
         crate::log(&msg);
+    }
+}
+
+fn swiss_hash(key: u32) -> u32 {
+    let mut h = ((key >> 16) ^ key).wrapping_mul(0x85eb_ca6b);
+    h = ((h >> 13) ^ h).wrapping_mul(0xc2b2_ae35);
+    (h >> 16) ^ h
+}
+
+/// Looks up `type_hash` in the vehicle's `4fe37f0` SwissMap component (`+0x28` value ptrs,
+/// `+0x30` group count, `+0x38` group array of stride `0x90`).
+fn find_break_hide_table(
+    comp: usize,
+    type_hash: u32,
+    read_u32: impl Fn(usize) -> Option<u32>,
+    read_usize: impl Fn(usize) -> Option<usize>,
+    read_ctrl: impl Fn(usize) -> Option<[u8; 16]>,
+) -> Option<usize> {
+    if comp < 0x10000 || type_hash == 0 {
+        return None;
+    }
+    let num_groups = read_u32(comp + 0x30)?;
+    if num_groups == 0 || num_groups > 4096 || !num_groups.is_power_of_two() {
+        return None;
+    }
+    let groups_ptr = read_usize(comp + 0x38)?;
+    let vals_ptr = read_usize(comp + 0x28)?;
+    if groups_ptr < 0x10000 || vals_ptr < 0x10000 {
+        return None;
+    }
+    let h = swiss_hash(type_hash);
+    let h2 = (h & 0x7f) as u8;
+    let mask = num_groups - 1;
+    let mut g = (h >> 7) & mask;
+    for _ in 0..num_groups {
+        let group = groups_ptr.checked_add((g as usize).checked_mul(0x90)?)?;
+        let ctrl = read_ctrl(group)?;
+        for (slot, &b) in ctrl.iter().enumerate() {
+            if b == h2 {
+                let entry = group + 0x10 + slot * 8;
+                if read_u32(entry) == Some(type_hash) {
+                    let val_idx = read_u32(entry + 4)? as usize;
+                    let ptr = read_usize(vals_ptr.checked_add(val_idx.checked_mul(8)?)?)?;
+                    return (ptr >= 0x10000).then_some(ptr);
+                }
+            }
+        }
+        // `0x80` marks an empty slot (`vpsignb(b, b) < 0` only for `-128`); stop probing.
+        if ctrl.contains(&0x80) {
+            break;
+        }
+        g = (g + 1) & mask;
+    }
+    None
+}
+
+/// Collects every dependent bone hash stored in a vehicle's `Struct_400a266a` break-hide map
+/// (`+0x58` group count, `+0x60` group array of stride `400`, each slot `0x18` bytes with
+/// dependent hash array count at `+0x0c` and pointer at `+0x10`).
+fn collect_break_hide_hashes(
+    table: usize,
+    read_u32: impl Fn(usize) -> Option<u32>,
+    read_usize: impl Fn(usize) -> Option<usize>,
+    read_ctrl: impl Fn(usize) -> Option<[u8; 16]>,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    let Some(num_groups) = read_u32(table + 0x58) else {
+        return out;
+    };
+    if num_groups == 0 || num_groups > 4096 {
+        return out;
+    }
+    let Some(groups_ptr) = read_usize(table + 0x60) else {
+        return out;
+    };
+    if groups_ptr < 0x10000 {
+        return out;
+    }
+    for g in 0..num_groups as usize {
+        let Some(group) = groups_ptr.checked_add(g * 400) else {
+            break;
+        };
+        let Some(ctrl) = read_ctrl(group) else {
+            break;
+        };
+        for (slot, &b) in ctrl.iter().enumerate() {
+            if b >= 0x80 {
+                continue;
+            }
+            let entry = group + 0x10 + slot * 0x18;
+            let Some(count) = read_u32(entry + 0x0c) else {
+                continue;
+            };
+            if count == 0 || count > 256 {
+                continue;
+            }
+            let Some(hashes_ptr) = read_usize(entry + 0x10) else {
+                continue;
+            };
+            if hashes_ptr < 0x10000 {
+                continue;
+            }
+            for k in 0..count as usize {
+                if let Some(hash) = read_u32(hashes_ptr + k * 4)
+                    && hash != 0
+                    && !out.contains(&hash)
+                {
+                    out.push(hash);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// True when clearing hide flag `0x01` on a bone will clear the latched `0x01` flag or make a
+/// `BitBuffer_SetBit`-hidden bone visible without disturbing intentional hide bits (`0x02..=0x20`).
+fn needs_bit0_clear(skel_hidden: bool, frag_flags: u8) -> bool {
+    (frag_flags & 1) != 0 || (skel_hidden && (frag_flags & !1) == 0)
+}
+
+/// Restores dependent vehicle bones (such as windshield-mounted rearview mirrors) that the title
+/// hides via `BitBuffer_SetBit` (`FUN_14208e6a0` / `FUN_143d51eb0`) when a part breaks, which
+/// `SET_VEHICLE_FIXED` fails to unhide because bit `0x01` latches in `fragCacheEntry+0x1c8`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn unhide_repaired_bones(
+    title_base: usize,
+    veh_ptr: u64,
+    skel: usize,
+    buf: usize,
+    total_bones: i32,
+    active_slots: i32,
+    frag_inst: usize,
+    known_bones: &[BoneSlot; 5],
+) {
+    let clear_subtree_ok = CLEAR_SUBTREE_OK.load(Ordering::Relaxed);
+    let part_clear_ok = PART_CLEAR_OK.load(Ordering::Relaxed);
+    let bitbuf_clear_ok = BITBUF_CLEAR_OK.load(Ordering::Relaxed);
+    if !clear_subtree_ok && !part_clear_ok && !bitbuf_clear_ok {
+        return;
+    }
+
+    let mut bone_indices: Vec<i32> = Vec::with_capacity(16);
+    for bs in known_bones {
+        if bs.bone_idx >= 0 && bs.bone_idx < total_bones && !bone_indices.contains(&bs.bone_idx) {
+            bone_indices.push(bs.bone_idx);
+        }
+    }
+
+    if BREAK_HIDE_COMP_OK.load(Ordering::Relaxed)
+        && let Some(veh_handle) = crate::read_mem::<u32>((veh_ptr as usize) + 0x9c)
+        && let Some(reg_ptr) = crate::read_mem::<usize>(title_base + RVA_BREAK_HIDE_TYPE)
+        && reg_ptr >= 0x10000
+        && let Some(type_hash) = crate::read_mem::<u32>(reg_ptr + 0x68)
+    {
+        let get_comp: extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(title_base + RVA_BREAK_HIDE_COMP) };
+        let comp = get_comp(veh_handle);
+        if let Some(table) = find_break_hide_table(
+            comp,
+            type_hash,
+            crate::read_mem::<u32>,
+            crate::read_mem::<usize>,
+            crate::read_mem::<[u8; 16]>,
+        ) {
+            let get_bone_idx: extern "win64" fn(usize, u32, *mut i32) -> u8 =
+                unsafe { std::mem::transmute(title_base + RVA_GET_BONE_IDX) };
+            let hashes = collect_break_hide_hashes(
+                table,
+                crate::read_mem::<u32>,
+                crate::read_mem::<usize>,
+                crate::read_mem::<[u8; 16]>,
+            );
+            for hash in hashes {
+                let mut idx: i32 = -1;
+                if get_bone_idx(skel, hash, &mut idx) != 0
+                    && idx >= 0
+                    && idx < total_bones
+                    && !bone_indices.contains(&idx)
+                {
+                    bone_indices.push(idx);
+                }
+            }
+        }
+    }
+
+    if bone_indices.is_empty() {
+        return;
+    }
+
+    // Walk `fragCacheEntry` to its root (`+0x4a0`) and validate its `0x1c8` hide-reason table.
+    let mut root_cache = crate::read_mem::<usize>(frag_inst + 0x170).unwrap_or(0);
+    if root_cache >= 0x10000 {
+        for _ in 0..16 {
+            let parent = crate::read_mem::<usize>(root_cache + 0x4a0).unwrap_or(0);
+            if parent < 0x10000 {
+                break;
+            }
+            root_cache = parent;
+        }
+    }
+    let (root_skel, entry_count, entries_ptr) = if root_cache >= 0x10000 {
+        let owner = crate::read_mem::<usize>(root_cache + 0x100).unwrap_or(0);
+        let rskel = if owner >= 0x10000 {
+            crate::read_mem::<usize>(owner + 0x1a0).unwrap_or(0)
+        } else {
+            0
+        };
+        let count = crate::read_mem::<i32>(root_cache + 0x1c4).unwrap_or(0);
+        let ptr = crate::read_mem::<usize>(root_cache + 0x1c8).unwrap_or(0);
+        (rskel, count, ptr)
+    } else {
+        (0, 0, 0)
+    };
+    let can_clear_subtree = clear_subtree_ok
+        && root_skel == skel
+        && entries_ptr >= 0x10000
+        && entry_count >= total_bones;
+
+    let bitset_base =
+        buf + (active_slots as usize) * (TRANSFORM_STRIDE * 2) + 0x30 + (total_bones as usize) * 4;
+    let mut restored = 0usize;
+
+    for bone_idx in bone_indices {
+        let word =
+            crate::read_mem::<u32>(bitset_base + ((bone_idx as usize) >> 5) * 4).unwrap_or(0);
+        let skel_hidden = ((word >> (bone_idx & 31)) & 1) != 0;
+        let frag_flags = if entries_ptr >= 0x10000 && bone_idx < entry_count {
+            crate::read_mem::<u8>(entries_ptr + (bone_idx as usize) * 6 + 5).unwrap_or(0)
+        } else {
+            0
+        };
+        let will_restore = skel_hidden && (frag_flags & !1) == 0;
+
+        if can_clear_subtree {
+            let clear_subtree: extern "win64" fn(usize, i32, u32) =
+                unsafe { std::mem::transmute(title_base + RVA_CLEAR_BONE_SUBTREE) };
+            clear_subtree(root_cache, bone_idx, 1);
+            if will_restore {
+                restored += 1;
+            }
+        } else if needs_bit0_clear(skel_hidden, frag_flags) {
+            if part_clear_ok
+                && root_skel == skel
+                && entries_ptr >= 0x10000
+                && bone_idx < entry_count
+            {
+                let clear_part: extern "win64" fn(usize, u32, u8) =
+                    unsafe { std::mem::transmute(title_base + RVA_PART_CLEAR_FLAG) };
+                clear_part(root_cache, bone_idx as u32, 1);
+                if will_restore {
+                    restored += 1;
+                }
+            } else if bitbuf_clear_ok && (frag_flags & !1) == 0 {
+                let clear_buf: extern "win64" fn(usize, u32) =
+                    unsafe { std::mem::transmute(title_base + RVA_BITBUF_CLEAR_BIT) };
+                clear_buf(skel, bone_idx as u32);
+                if will_restore {
+                    restored += 1;
+                }
+            }
+        }
+    }
+
+    if restored > 0 {
+        crate::log(&format!(
+            "mirrors: restored {restored} hidden bone(s) after repair"
+        ));
     }
 }
 
@@ -1902,5 +2223,99 @@ mod tests {
             dot > 0.999_99,
             "closing door must restore true vehicle-space yaw+pitch, dot={dot}"
         );
+    }
+
+    #[test]
+    fn break_hide_swiss_map_lookup_and_hash_collection() {
+        const COMP: usize = 0x10_0000;
+        const GROUPS: usize = 0x20_0000;
+        const VALS: usize = 0x30_0000;
+        const TABLE: usize = 0x40_0000;
+        const MAP_GROUPS: usize = 0x50_0000;
+        const LIST_A: usize = 0x60_0000;
+        const LIST_B: usize = 0x70_0000;
+        const TYPE_HASH: u32 = 0x400a_266a;
+
+        let h = swiss_hash(TYPE_HASH);
+        let h2 = (h & 0x7f) as u8;
+        let g0 = ((h >> 7) & 1) as usize;
+        let g1 = (g0 + 1) & 1;
+
+        // Place a tombstone-filled first group and put the real entry in the wrapped second group.
+        let mut ctrl0 = [0xfe_u8; 16];
+        ctrl0[0] = h2; // colliding h2 with wrong key
+        let mut ctrl1 = [0x80_u8; 16];
+        ctrl1[3] = h2;
+
+        let u32_mem = BTreeMap::from([
+            (COMP + 0x30, 2u32),
+            (GROUPS + g0 * 0x90 + 0x10, 0xdead_beef),
+            (GROUPS + g1 * 0x90 + 0x10 + 3 * 8, TYPE_HASH),
+            (GROUPS + g1 * 0x90 + 0x10 + 3 * 8 + 4, 2u32),
+            (TABLE + 0x58, 1u32),
+            (MAP_GROUPS + 0x10 + 0x0c, 2u32),
+            (MAP_GROUPS + 0x10 + 0x18 + 0x0c, 2u32),
+            (LIST_A, HASH_MIRROR_C),
+            (LIST_A + 4, 0x1122_3344),
+            (LIST_B, HASH_MIRROR_C), // duplicate must deduplicate
+            (LIST_B + 4, 0x5566_7788),
+        ]);
+        let usize_mem = BTreeMap::from([
+            (COMP + 0x28, VALS),
+            (COMP + 0x38, GROUPS),
+            (VALS + 2 * 8, TABLE),
+            (TABLE + 0x60, MAP_GROUPS),
+            (MAP_GROUPS + 0x10 + 0x10, LIST_A),
+            (MAP_GROUPS + 0x10 + 0x18 + 0x10, LIST_B),
+        ]);
+        let mut map_ctrl = [0x80_u8; 16];
+        map_ctrl[0] = 0x12; // occupied
+        map_ctrl[1] = 0x34; // occupied
+        map_ctrl[2] = 0xfe; // deleted tombstone (must skip)
+        let ctrl_mem = BTreeMap::from([
+            (GROUPS + g0 * 0x90, ctrl0),
+            (GROUPS + g1 * 0x90, ctrl1),
+            (MAP_GROUPS, map_ctrl),
+        ]);
+
+        let found = find_break_hide_table(
+            COMP,
+            TYPE_HASH,
+            |a| u32_mem.get(&a).copied(),
+            |a| usize_mem.get(&a).copied(),
+            |a| ctrl_mem.get(&a).copied(),
+        );
+        assert_eq!(found, Some(TABLE));
+
+        let missing = find_break_hide_table(
+            COMP,
+            0x9999_9999,
+            |a| u32_mem.get(&a).copied(),
+            |a| usize_mem.get(&a).copied(),
+            |a| ctrl_mem.get(&a).copied(),
+        );
+        assert_eq!(missing, None);
+
+        let hashes = collect_break_hide_hashes(
+            TABLE,
+            |a| u32_mem.get(&a).copied(),
+            |a| usize_mem.get(&a).copied(),
+            |a| ctrl_mem.get(&a).copied(),
+        );
+        assert_eq!(hashes, vec![HASH_MIRROR_C, 0x1122_3344, 0x5566_7788]);
+    }
+
+    #[test]
+    fn bit0_clear_predicate_preserves_non_break_hide_reasons() {
+        // Direct BitBuffer_SetBit before latch (flags=0x00) or latched (flags=0x01): must clear.
+        assert!(needs_bit0_clear(true, 0x00));
+        assert!(needs_bit0_clear(true, 0x01));
+        assert!(needs_bit0_clear(false, 0x01));
+        // Mod-kit (0x02), broken frag (0x04), light/wheel (0x08) without bit 0x01: do not touch.
+        assert!(!needs_bit0_clear(true, 0x02));
+        assert!(!needs_bit0_clear(true, 0x04));
+        assert!(!needs_bit0_clear(true, 0x08));
+        // Visible bone with no flags: no-op.
+        assert!(!needs_bit0_clear(false, 0x00));
     }
 }

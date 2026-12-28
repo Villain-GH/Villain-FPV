@@ -826,7 +826,7 @@ impl MenuState {
 
     fn row_count(&self) -> usize {
         match self.tab {
-            Tab::Hud => 12,
+            Tab::Hud => 14,
             Tab::Colors => {
                 if self.rgb_open.is_some() {
                     8 + 3
@@ -1574,7 +1574,7 @@ fn adjust_fov(cur: f32, dir: i32) -> f32 {
 /// True when `(st.tab, row)` is a draggable slider row.
 fn is_slider_row(st: &MenuState, row: usize) -> bool {
     match st.tab {
-        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 10),
+        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 10 | 11 | 12),
         Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
         Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
         Tab::CamFov => matches!(row, 5 | 6 | 9 | 12 | 14 | 15 | 17..=20),
@@ -1616,6 +1616,30 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
             10 => {
                 let v = ((80.0 + f * 920.0) / 10.0).round() * 10.0;
                 config::update_live(|c| c.hdr_paper_white_nits = v.clamp(80.0, 1000.0), false);
+                cfg_dirty = true;
+            }
+            11 => {
+                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+                let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
+                config::update_live(
+                    |c| {
+                        c.minimap_zoom_driving =
+                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    },
+                    false,
+                );
+                cfg_dirty = true;
+            }
+            12 => {
+                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+                let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
+                config::update_live(
+                    |c| {
+                        c.minimap_zoom_on_foot =
+                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    },
+                    false,
+                );
                 cfg_dirty = true;
             }
             _ => handled = false,
@@ -1896,7 +1920,33 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 );
                 cfg_dirty = true;
             }
-            11 if confirm => {
+            11 if dir != 0 => {
+                config::update_live(
+                    |c| {
+                        c.minimap_zoom_driving =
+                            ((c.minimap_zoom_driving + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                        c.minimap_zoom_driving = c
+                            .minimap_zoom_driving
+                            .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    },
+                    false,
+                );
+                cfg_dirty = true;
+            }
+            12 if dir != 0 => {
+                config::update_live(
+                    |c| {
+                        c.minimap_zoom_on_foot =
+                            ((c.minimap_zoom_on_foot + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                        c.minimap_zoom_on_foot = c
+                            .minimap_zoom_on_foot
+                            .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    },
+                    false,
+                );
+                cfg_dirty = true;
+            }
+            13 if confirm => {
                 let def = Config::default();
                 config::update_live(
                     |c| {
@@ -1911,6 +1961,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                         c.speedometer_odometer_per_vehicle = def.speedometer_odometer_per_vehicle;
                         c.speedometer_odometer_realism = def.speedometer_odometer_realism;
                         c.hdr_paper_white_nits = def.hdr_paper_white_nits;
+                        c.minimap_zoom_driving = def.minimap_zoom_driving;
+                        c.minimap_zoom_on_foot = def.minimap_zoom_on_foot;
                     },
                     true,
                 );
@@ -2603,6 +2655,35 @@ fn build_rows(
                 bar: Some((
                     (cfg.hdr_paper_white_nits - 80.0) / 920.0,
                     [1.0, 0.78, 0.32, 0.95],
+                )),
+                highlight: false,
+            });
+            let zoom_span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+            rows.push(RowRender {
+                label: "Minimap Zoom (Driving)".into(),
+                value: if (cfg.minimap_zoom_driving - 1.0).abs() < 0.005 {
+                    "1.00x (Stock)".into()
+                } else {
+                    format!("{:.2}x", cfg.minimap_zoom_driving)
+                },
+                swatch: None,
+                bar: Some((
+                    (cfg.minimap_zoom_driving - crate::minimap::ZOOM_MIN) / zoom_span,
+                    [0.25, 0.78, 1.0, 0.95],
+                )),
+                highlight: false,
+            });
+            rows.push(RowRender {
+                label: "Minimap Zoom (On Foot)".into(),
+                value: if (cfg.minimap_zoom_on_foot - 1.0).abs() < 0.005 {
+                    "1.00x (Stock)".into()
+                } else {
+                    format!("{:.2}x", cfg.minimap_zoom_on_foot)
+                },
+                swatch: None,
+                bar: Some((
+                    (cfg.minimap_zoom_on_foot - crate::minimap::ZOOM_MIN) / zoom_span,
+                    [0.25, 0.78, 1.0, 0.95],
                 )),
                 highlight: false,
             });

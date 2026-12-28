@@ -353,11 +353,12 @@ mod runtime {
         let mir = crate::mirrors::install(game_base, &mut install, ini_path.clone());
         crate::shop::install(game_base, &mut install);
         let exp = crate::exposure::install(game_base, &mut install);
+        let mm = crate::minimap::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         let lod = crate::fov::install_lod_fix(game_base, &mut install);
         crate::log(&format!(
-            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, driving_view={dv}, mirrors={mir}, exposure={exp}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod})",
+            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, driving_view={dv}, mirrors={mir}, exposure={exp}, minimap={mm}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod})",
             ini_path.display()
         ));
 

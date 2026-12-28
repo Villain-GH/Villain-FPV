@@ -297,6 +297,8 @@ pub struct Config {
     pub speedometer_odometer_per_vehicle: bool,
     pub speedometer_odometer_realism: bool,
     pub hdr_paper_white_nits: f32,
+    pub minimap_zoom_driving: f32,
+    pub minimap_zoom_on_foot: f32,
     pub dial_colors: DialColors,
 
     // NativeTransmission gearbox (defaults keep Villain-FPV / Manual-6 B up, X down)
@@ -372,6 +374,8 @@ impl Default for Config {
             speedometer_odometer_per_vehicle: false,
             speedometer_odometer_realism: false,
             hdr_paper_white_nits: 250.0,
+            minimap_zoom_driving: 1.0,
+            minimap_zoom_on_foot: 1.0,
             dial_colors: DialColors::default(),
 
             manual_enabled: true,
@@ -477,6 +481,22 @@ impl Config {
                         && v.is_finite()
                     {
                         cfg.hdr_paper_white_nits = v.clamp(80.0, 1000.0);
+                    }
+                }
+                "minimap_zoom_driving" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.minimap_zoom_driving =
+                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    }
+                }
+                "minimap_zoom_on_foot" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.minimap_zoom_on_foot =
+                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
                     }
                 }
                 "dial_color_mid" => {
@@ -884,6 +904,14 @@ impl Config {
                 "hdr_paper_white_nits",
                 settings_file::num(cfg.hdr_paper_white_nits, 0),
             ),
+            (
+                "minimap_zoom_driving",
+                settings_file::num(cfg.minimap_zoom_driving, 2),
+            ),
+            (
+                "minimap_zoom_on_foot",
+                settings_file::num(cfg.minimap_zoom_on_foot, 2),
+            ),
             ("dial_color_low", fmt_color(cfg.dial_colors.low)),
             ("dial_color_mid", fmt_color(cfg.dial_colors.mid)),
             ("dial_color_redline", fmt_color(cfg.dial_colors.redline)),
@@ -1134,6 +1162,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer_odometer_per_vehicle: false,
         speedometer_odometer_realism: false,
         hdr_paper_white_nits: 250.0,
+        minimap_zoom_driving: 1.0,
+        minimap_zoom_on_foot: 1.0,
         dial_colors: DialColors {
             low: None,
             mid: None,

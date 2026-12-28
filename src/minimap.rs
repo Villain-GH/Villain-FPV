@@ -6,8 +6,8 @@
 //!
 //! Separate multipliers for driving (`minimap_zoom_driving`) and on foot (`minimap_zoom_on_foot`):
 //! - `1.00x` = stock game zoom (no change)
-//! - `> 1.00x` = zoomed out (wider road/city view)
-//! - `< 1.00x` = zoomed in (closer street view)
+//! - `< 1.00x` = zoomed out (wider road/city view, down to `0.20x`)
+//! - `> 1.00x` = zoomed in (closer street view, up to `1.25x`)
 //!
 //! Leaves expanded radar (`[radar_mgr + 0x501] == 1`) untouched.
 
@@ -25,8 +25,8 @@ const RADAR_EXPANDED_AT: usize = 0x501;
 /// `u8` global: non-zero while the player is aboard a vehicle.
 const ABOARD: usize = 0x856_87f7;
 
-pub const ZOOM_MIN: f32 = 0.50;
-pub const ZOOM_MAX: f32 = 3.00;
+pub const ZOOM_MIN: f32 = 0.20;
+pub const ZOOM_MAX: f32 = 1.25;
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static DRIVING_ZOOM_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
@@ -64,7 +64,7 @@ fn scale_zoom(cur: f32, driving: f32, on_foot: f32, aboard: bool, expanded: bool
     if !mult.is_finite() || (mult - 1.0).abs() < 1e-4 {
         return cur;
     }
-    (cur * mult.clamp(ZOOM_MIN, ZOOM_MAX)).clamp(0.1, 10.0)
+    (cur * mult.clamp(ZOOM_MIN, ZOOM_MAX)).clamp(0.05, 10.0)
 }
 
 unsafe extern "win64" fn after_radar_zoom(regs_ptr: *mut RegsEx) {
@@ -123,10 +123,10 @@ mod tests {
 
     #[test]
     fn scales_driving_and_on_foot_independently() {
-        assert!((scale_zoom(1.0, 1.75, 0.85, true, false) - 1.75).abs() < 1e-6);
-        assert!((scale_zoom(1.0, 1.75, 0.85, false, false) - 0.85).abs() < 1e-6);
+        assert!((scale_zoom(1.0, 0.55, 0.85, true, false) - 0.55).abs() < 1e-6);
+        assert!((scale_zoom(1.0, 0.55, 0.85, false, false) - 0.85).abs() < 1e-6);
         // Respects multiplier clamp bounds
-        assert!((scale_zoom(1.0, 10.0, 0.1, true, false) - ZOOM_MAX).abs() < 1e-6);
-        assert!((scale_zoom(1.0, 10.0, 0.1, false, false) - ZOOM_MIN).abs() < 1e-6);
+        assert!((scale_zoom(1.0, 10.0, 0.05, true, false) - ZOOM_MAX).abs() < 1e-6);
+        assert!((scale_zoom(1.0, 10.0, 0.05, false, false) - ZOOM_MIN).abs() < 1e-6);
     }
 }

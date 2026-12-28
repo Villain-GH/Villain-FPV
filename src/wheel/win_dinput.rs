@@ -250,8 +250,8 @@ struct DiCondition {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryA(name: *const u8) -> *mut c_void;
-    fn GetProcAddress(hmod: *mut c_void, name: *const u8) -> *mut c_void;
+    fn LoadLibraryA(name: *const i8) -> *mut c_void;
+    fn GetProcAddress(hmod: *mut c_void, name: *const i8) -> *mut c_void;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetCurrentProcessId() -> u32;
 }
@@ -784,12 +784,12 @@ impl Backend {
             return false;
         }
         self.init_tried = true;
-        let hmod = unsafe { LoadLibraryA(b"dinput8.dll\0".as_ptr()) };
+        let hmod = unsafe { LoadLibraryA(c"dinput8.dll".as_ptr()) };
         if hmod.is_null() {
             crate::log("wheel(dinput8): dinput8.dll unavailable");
             return false;
         }
-        let proc = unsafe { GetProcAddress(hmod, b"DirectInput8Create\0".as_ptr()) };
+        let proc = unsafe { GetProcAddress(hmod, c"DirectInput8Create".as_ptr()) };
         if proc.is_null() {
             return false;
         }

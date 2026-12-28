@@ -55,20 +55,21 @@
 </p>
 
 <p align="center">
-  <img src="docs/fov-slider.gif" alt="Live in-game F6 overlay sweeping 1P Vehicle FOV from 60 to 130 degrees" width="100%">
+  <img src="docs/fov-slider.gif" alt="Live in-game F6 overlay sweeping 1P Vehicle FOV from 60 to 130 degrees" width="49%">
+  <img src="docs/minimap-zoom.gif" alt="Live in-game F6 HUD tab sweeping Minimap Zoom smoothly from stock 1.00x out to 0.20x" width="49%">
 </p>
 
 ## What you can do
 
 ### Live In-Game Settings & Colour Overlay (`F6` / `Hold D-Pad Down + RB`)
-- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 7 tabs:
-  - **HUD:** layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, and Windows HDR paper-white nits.
+- **No text editing required.** Tune every Villain-FPV option live with instant preview and automatic `.ini` saving across 7 grouped tabs:
+  - **CAMERA:** first person, **First Person Driving Only**, vehicle entry forward fix, phone focus fix, 1P Base & Speed Exposure (EV), DriveCam toggles, **Camera Motion**, **Look Over Crests & Dips**, shift head jolt, speed/brake FOV, **Gameplay FOV Override**, **Distant LOD Fix (High FOV)**, and all 4 camera FOVs.
+  - **VEHICLE:** quick actions (**Repair Current Vehicle**, **Fill Fuel** / **Charge Battery**, **Hazard Lights**, **All Windows**), **Adjust This Vehicle's Camera** (live, saved per model), **Camera Position From** (`This Vehicle` / `Class`), per-class seat defaults (`car`, `bike`, `quad`, `boat`, `aircraft`), and live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`).
+  - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors and flip angle.
+  - **SHIFTING:** manual/auto toggle, input mode, hold-brake-to-reverse, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, and opt-in engine stall.
+  - **HUD:** speedometer layout, units (`mph`/`kmh`/`off`), scale, opacity, X/Y position, demo preview on foot, **Odometer** on/off, **Odometer Counts** (all vehicles or per vehicle), **Realistic Mileage**, **Minimap Zoom (Driving & On Foot)**, and Windows HDR paper-white nits.
   - **COLORS:** visual swatch picker (20 vivid presets + expandable fine R/G/B sliders) for all 7 speedometer zones (`low`, `mid`, `redline`, `needle`, `gear`, `nos`, `fuel`).
-  - **SHIFTING:** manual/auto toggle, input mode, idle creep & strength, upshift throttle cut, armed auto-clutch, over-rev guard, engine wear & scale, opt-in engine stall, and hold-brake-to-reverse.
-  - **CAM / FOV:** first person, phone focus fix, **Distant LOD Fix (High FOV)** (keeps far-off textures & LODs sharp at 90°+), **Vehicle Entry Forward Fix** (stops 1P looking behind you when entering a vehicle), 1P Base Exposure & Speed Exposure Value (EV), DriveCam toggles, **Camera Motion** (overall strength of all drivecam movement), **Look Over Crests & Dips**, and all 4 camera FOVs.
-  - **VEHICLE:** one-click **Repair Current Vehicle** (also fills the tank or battery) and **Fill Fuel** (**Charge Battery** in an electric vehicle), **Hazard Lights** and **All Windows** down/up, live **Traffic Density** & **Parked Vehicle Density** (`0.0x`–`3.0x`), **Adjust This Vehicle's Camera** (live, saved for each vehicle model), a **Camera Position From** switch between the vehicle's own position and its class one, and per-class seat offsets (`car`, `bike`, `quad`, `boat`, `aircraft`).
-  - **MIRRORS:** live power-mirror aiming for Left, Right, and Rearview mirrors (saved per vehicle) plus animated Driver & Passenger flip-down sunvisors.
-  - **CONTROLS:** every key and gamepad button in one list, press-to-bind: shifting, clutch, manual/auto, speedometer, overlay, repair, fill fuel, sunvisor, hazards and windows, plus a reset.
+  - **CONTROLS:** grouped **Keyboard** and **Gamepad** sections, press-to-bind for shifting, clutch, manual/auto, speedometer, overlay, repair, fill fuel, sunvisor, hazards and windows, plus reset.
 
 ### Live First-Person Camera Position (Per Vehicle)
 - **Move your seat while you look:** pick **Adjust This Vehicle's Camera** in the `VEHICLE` tab. The menu collapses to a small bar, then **Left Stick** or **WASD / Arrows** moves the camera left/right and up/down, and `LT`/`RT` or `Q`/`E` moves it back/forward. **Right Stick** and **Mouse Look** stay free.
@@ -159,7 +160,7 @@ Running the Windows version under Proton on Linux? The same `villain_fpv.dll` wo
 The shifting, clutch, speedometer, overlay, repair, fuel, sunvisor, hazard and window bindings can be changed live in the overlay's **CONTROLS** tab or in `villain_fpv.ini` (`manual_up`, `manual_down`, `manual_clutch`, `manual_hands_off`, `manual_hud_cycle`, `manual_key_*`, `menu_key`, `menu_button`, `repair_key`, `repair_button`, `fuel_key`, `fuel_button`, `visor_key`, `visor_button`, `hazards_key`, `hazards_button`, `windows_key`, `windows_button`).
 
 ### Changing Hotkeys
-- **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **CONTROLS** tab -> select a row (keyboard rows end in `(KB)`, gamepad rows in `(Pad)`) -> click or press `Enter` / `A` -> press your new key or button. `Esc` sets it to `off`; `View` / `Back` / `Select` cancels. If something else already used that key, the two swap.
+- **In-game:** Open the overlay (`F6` or `Hold D-Pad Down + RB`) -> **CONTROLS** tab -> select a row under **Keyboard** or **Gamepad** -> click or press `Enter` / `A` -> press your new key or button. `Esc` sets it to `off`; `View` / `Back` / `Select` cancels. If something else already used that key, the two swap.
 - **In `villain_fpv.ini`:** Edit `menu_key = F7` (or `F8`, `HOME`, `INSERT`, `off`, etc.), `menu_button`, `repair_key` / `repair_button`, `fuel_key` / `fuel_button`, `visor_key` / `visor_button`, or `manual_*` / `manual_key_*` — changes reload live within about two seconds of saving.
 
 ## Settings

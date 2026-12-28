@@ -1,4 +1,4 @@
-//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8-beta.6.
+//! Cross-platform live in-game settings & color selector overlay for Villain-FPV v1.4.8.
 //!
 //! Draws through `pengvin_mod::hud::Overlay`, so it renders identically on Linux (PengVIn)
 //! and Windows (DX12 `d3d12_overlay` HDR-aware compositor) with zero extra swapchains,
@@ -109,28 +109,18 @@ impl BindTarget {
 
     fn label(self) -> &'static str {
         match self {
-            Self::MenuKey => "Overlay Menu (KB)",
-            Self::ShiftUpKey => "Shift Up (KB)",
-            Self::ShiftDownKey => "Shift Down (KB)",
-            Self::ClutchKey => "Clutch (KB)",
-            Self::ManualKey => "Manual / Auto (KB)",
-            Self::HudKey => "Cycle Speedo (KB)",
-            Self::RepairKey => "Repair Vehicle (KB)",
-            Self::FuelKey => "Fill Fuel (KB)",
-            Self::VisorKey => "Sunvisor (KB)",
-            Self::HazardsKey => "Hazard Lights (KB)",
-            Self::WindowsKey => "All Windows (KB)",
-            Self::HoldPad => "Combo Hold (Pad)",
-            Self::MenuPad => "Overlay Menu (Pad)",
-            Self::ShiftUpPad => "Shift Up (Pad)",
-            Self::ShiftDownPad => "Shift Down (Pad)",
-            Self::ClutchPad => "Clutch (Pad)",
-            Self::HudPad => "Cycle Speedo (Pad)",
-            Self::RepairPad => "Repair Vehicle (Pad)",
-            Self::FuelPad => "Fill Fuel (Pad)",
-            Self::VisorPad => "Sunvisor (Pad)",
-            Self::HazardsPad => "Hazard Lights (Pad)",
-            Self::WindowsPad => "All Windows (Pad)",
+            Self::MenuKey | Self::MenuPad => "Overlay Menu",
+            Self::ShiftUpKey | Self::ShiftUpPad => "Shift Up",
+            Self::ShiftDownKey | Self::ShiftDownPad => "Shift Down",
+            Self::ClutchKey | Self::ClutchPad => "Clutch",
+            Self::ManualKey => "Manual / Auto",
+            Self::HudKey | Self::HudPad => "Cycle Speedo",
+            Self::RepairKey | Self::RepairPad => "Repair Vehicle",
+            Self::FuelKey | Self::FuelPad => "Fill Fuel",
+            Self::VisorKey | Self::VisorPad => "Sunvisor",
+            Self::HazardsKey | Self::HazardsPad => "Hazard Lights",
+            Self::WindowsKey | Self::WindowsPad => "All Windows",
+            Self::HoldPad => "Combo Hold",
         }
     }
 
@@ -282,7 +272,10 @@ fn is_bindable_vk(vk: u8) -> bool {
 
 const REPEAT_DELAY: Duration = Duration::from_millis(320);
 const REPEAT_RATE: Duration = Duration::from_millis(65);
-const VISIBLE_ROWS: usize = 11;
+/// Logical heights (at 1080p, `s = 1.0`) for section headers, selectable rows, and the list viewport.
+const HEADER_ROW_H_U: f32 = 26.0;
+const ITEM_ROW_H_U: f32 = 34.0;
+const MAX_LIST_H_U: f32 = 492.0;
 
 /// What the live adjust mode is moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,34 +432,34 @@ static STATE: Mutex<MenuState> = Mutex::new(MenuState::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
-    Hud = 0,
-    Colors = 1,
-    Shifting = 2,
-    CamFov = 3,
-    Seats = 4,
-    Mirrors = 5,
+    CamFov = 0,
+    Seats = 1,
+    Mirrors = 2,
+    Shifting = 3,
+    Hud = 4,
+    Colors = 5,
     Controls = 6,
 }
 
 const TABS: [Tab; 7] = [
-    Tab::Hud,
-    Tab::Colors,
-    Tab::Shifting,
     Tab::CamFov,
     Tab::Seats,
     Tab::Mirrors,
+    Tab::Shifting,
+    Tab::Hud,
+    Tab::Colors,
     Tab::Controls,
 ];
 
 impl Tab {
     fn label(self) -> &'static str {
         match self {
-            Self::Hud => "HUD",
-            Self::Colors => "COLORS",
-            Self::Shifting => "SHIFTING",
-            Self::CamFov => "CAM/FOV",
+            Self::CamFov => "CAMERA",
             Self::Seats => "VEHICLE",
             Self::Mirrors => "MIRRORS",
+            Self::Shifting => "SHIFTING",
+            Self::Hud => "HUD",
+            Self::Colors => "COLORS",
             Self::Controls => "CONTROLS",
         }
     }
@@ -478,6 +471,363 @@ impl Tab {
     fn prev(self) -> Self {
         TABS[(self as usize + TABS.len() - 1) % TABS.len()]
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeatGroup {
+    Car = 0,
+    Bike = 1,
+    Quad = 2,
+    Boat = 3,
+    Aircraft = 4,
+}
+
+const SEAT_GROUPS: [SeatGroup; 5] = [
+    SeatGroup::Car,
+    SeatGroup::Bike,
+    SeatGroup::Quad,
+    SeatGroup::Boat,
+    SeatGroup::Aircraft,
+];
+
+impl SeatGroup {
+    fn from_vehicle_class(c: VehicleClass) -> Self {
+        match c {
+            VehicleClass::Car => Self::Car,
+            VehicleClass::Motorbike | VehicleClass::Bicycle => Self::Bike,
+            VehicleClass::Quad => Self::Quad,
+            VehicleClass::Watercraft => Self::Boat,
+            VehicleClass::Plane | VehicleClass::Helicopter => Self::Aircraft,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Car => "Car",
+            Self::Bike => "Bike",
+            Self::Quad => "Quad",
+            Self::Boat => "Boat",
+            Self::Aircraft => "Aircraft",
+        }
+    }
+
+    fn step(self, dir: i32) -> Self {
+        let n = SEAT_GROUPS.len() as isize;
+        let idx = (self as isize + dir as isize).rem_euclid(n) as usize;
+        SEAT_GROUPS[idx]
+    }
+
+    fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Car => ("car_eye_up_m", "car_eye_fwd_m"),
+            Self::Bike => ("bike_eye_up_m", "bike_eye_fwd_m"),
+            Self::Quad => ("quad_eye_up_m", "quad_eye_fwd_m"),
+            Self::Boat => ("boat_eye_up_m", "boat_eye_fwd_m"),
+            Self::Aircraft => ("aircraft_eye_up_m", "aircraft_eye_fwd_m"),
+        }
+    }
+
+    fn get(self, d: &DriveCamConfig) -> (f32, f32) {
+        match self {
+            Self::Car => (d.car_eye_up_m, d.car_eye_fwd_m),
+            Self::Bike => (d.bike_eye_up_m, d.bike_eye_fwd_m),
+            Self::Quad => (d.quad_eye_up_m, d.quad_eye_fwd_m),
+            Self::Boat => (d.boat_eye_up_m, d.boat_eye_fwd_m),
+            Self::Aircraft => (d.aircraft_eye_up_m, d.aircraft_eye_fwd_m),
+        }
+    }
+
+    fn set_up(self, d: &mut DriveCamConfig, v: f32) {
+        match self {
+            Self::Car => d.car_eye_up_m = v,
+            Self::Bike => d.bike_eye_up_m = v,
+            Self::Quad => d.quad_eye_up_m = v,
+            Self::Boat => d.boat_eye_up_m = v,
+            Self::Aircraft => d.aircraft_eye_up_m = v,
+        }
+    }
+
+    fn set_fwd(self, d: &mut DriveCamConfig, v: f32) {
+        match self {
+            Self::Car => d.car_eye_fwd_m = v,
+            Self::Bike => d.bike_eye_fwd_m = v,
+            Self::Quad => d.quad_eye_fwd_m = v,
+            Self::Boat => d.boat_eye_fwd_m = v,
+            Self::Aircraft => d.aircraft_eye_fwd_m = v,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Header(&'static str),
+    Item(ItemId),
+}
+
+impl RowKind {
+    fn height_u(self) -> f32 {
+        match self {
+            Self::Header(_) => HEADER_ROW_H_U,
+            Self::Item(_) => ITEM_ROW_H_U,
+        }
+    }
+
+    fn item(self) -> Option<ItemId> {
+        match self {
+            Self::Item(id) => Some(id),
+            Self::Header(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemId {
+    // CAMERA
+    FirstPerson,
+    FirstPersonDrivingOnly,
+    VehicleEntryForward,
+    PhoneFocus,
+    BaseExposure,
+    SpeedExposure,
+    DriveCamEnabled,
+    DriveCamActive,
+    CameraMotion,
+    VerticalLook,
+    ShiftJolt,
+    ShiftJoltScale,
+    SpeedFovBoost,
+    SpeedFovMax,
+    BrakeFovScale,
+    FovEnabled,
+    FovLodFix,
+    Fov3pFoot,
+    Fov3pVehicle,
+    Fov1pFoot,
+    Fov1pVehicle,
+    // VEHICLE
+    RepairVehicle,
+    FillFuel,
+    HazardLights,
+    AllWindows,
+    AdjustVehicleCamera,
+    CameraPositionSource,
+    SeatClassSelect,
+    SeatClassHeight,
+    SeatClassForward,
+    ResetAllSeats,
+    TrafficDensity,
+    ParkedDensity,
+    // MIRRORS
+    AimMirrorLeft,
+    AimMirrorRight,
+    AimMirrorRear,
+    DriverVisor,
+    PassengerVisor,
+    VisorAngle,
+    ResetMirrors,
+    // SHIFTING
+    GatedShifting,
+    ActiveShiftMode,
+    StartInManual,
+    ShiftInputMode,
+    BrakeToReverse,
+    IdleCreep,
+    CreepStrength,
+    UpshiftThrottleCut,
+    ThrottleCutTime,
+    ArmedAutoClutch,
+    OverRevGuard,
+    EngineWear,
+    EngineWearScale,
+    EngineStall,
+    // HUD
+    SpeedoLayout,
+    SpeedoUnits,
+    SpeedoScale,
+    SpeedoOpacity,
+    SpeedoX,
+    SpeedoY,
+    SpeedoDemo,
+    Odometer,
+    OdometerCounts,
+    OdometerRealism,
+    MinimapZoomDriving,
+    MinimapZoomOnFoot,
+    HdrPaperWhite,
+    ResetHud,
+    // COLORS
+    ColorZone(ColorZone),
+    ColorRgb(ColorZone, u8),
+    ResetColors,
+    // CONTROLS
+    Bind(BindTarget),
+    ResetControls,
+}
+
+fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
+    use ItemId::*;
+    use RowKind::{Header, Item};
+    match tab {
+        Tab::CamFov => vec![
+            Header("FIRST PERSON"),
+            Item(FirstPerson),
+            Item(FirstPersonDrivingOnly),
+            Item(VehicleEntryForward),
+            Item(PhoneFocus),
+            Header("EXPOSURE (1P VEHICLE)"),
+            Item(BaseExposure),
+            Item(SpeedExposure),
+            Header("DRIVING CAMERA (DRIVECAM)"),
+            Item(DriveCamEnabled),
+            Item(DriveCamActive),
+            Item(CameraMotion),
+            Item(VerticalLook),
+            Item(ShiftJolt),
+            Item(ShiftJoltScale),
+            Item(SpeedFovBoost),
+            Item(SpeedFovMax),
+            Item(BrakeFovScale),
+            Header("GAMEPLAY FOV"),
+            Item(FovEnabled),
+            Item(FovLodFix),
+            Item(Fov3pFoot),
+            Item(Fov3pVehicle),
+            Item(Fov1pFoot),
+            Item(Fov1pVehicle),
+        ],
+        Tab::Seats => vec![
+            Header("QUICK ACTIONS"),
+            Item(RepairVehicle),
+            Item(FillFuel),
+            Item(HazardLights),
+            Item(AllWindows),
+            Header("SEAT & CAMERA POSITION"),
+            Item(AdjustVehicleCamera),
+            Item(CameraPositionSource),
+            Item(SeatClassSelect),
+            Item(SeatClassHeight),
+            Item(SeatClassForward),
+            Item(ResetAllSeats),
+            Header("WORLD & TRAFFIC"),
+            Item(TrafficDensity),
+            Item(ParkedDensity),
+        ],
+        Tab::Mirrors => vec![
+            Header("MIRROR AIM"),
+            Item(AimMirrorLeft),
+            Item(AimMirrorRight),
+            Item(AimMirrorRear),
+            Header("SUNVISORS"),
+            Item(DriverVisor),
+            Item(PassengerVisor),
+            Item(VisorAngle),
+            Header("RESET"),
+            Item(ResetMirrors),
+        ],
+        Tab::Shifting => vec![
+            Header("TRANSMISSION"),
+            Item(GatedShifting),
+            Item(ActiveShiftMode),
+            Item(StartInManual),
+            Item(ShiftInputMode),
+            Item(BrakeToReverse),
+            Header("CLUTCH & SHIFT FEEL"),
+            Item(IdleCreep),
+            Item(CreepStrength),
+            Item(UpshiftThrottleCut),
+            Item(ThrottleCutTime),
+            Item(ArmedAutoClutch),
+            Header("ENGINE PROTECTION"),
+            Item(OverRevGuard),
+            Item(EngineWear),
+            Item(EngineWearScale),
+            Item(EngineStall),
+        ],
+        Tab::Hud => vec![
+            Header("SPEEDOMETER"),
+            Item(SpeedoLayout),
+            Item(SpeedoUnits),
+            Item(SpeedoScale),
+            Item(SpeedoOpacity),
+            Item(SpeedoX),
+            Item(SpeedoY),
+            Item(SpeedoDemo),
+            Header("ODOMETER"),
+            Item(Odometer),
+            Item(OdometerCounts),
+            Item(OdometerRealism),
+            Header("MINIMAP & DISPLAY"),
+            Item(MinimapZoomDriving),
+            Item(MinimapZoomOnFoot),
+            Item(HdrPaperWhite),
+            Header("RESET"),
+            Item(ResetHud),
+        ],
+        Tab::Colors => {
+            let mut out = Vec::with_capacity(14);
+            out.push(Header("GAUGE COLORS"));
+            for &zone in &COLOR_ZONES {
+                out.push(Item(ColorZone(zone)));
+                if rgb_open == Some(zone) {
+                    out.push(Item(ColorRgb(zone, 0)));
+                    out.push(Item(ColorRgb(zone, 1)));
+                    out.push(Item(ColorRgb(zone, 2)));
+                }
+            }
+            out.push(Header("RESET"));
+            out.push(Item(ResetColors));
+            out
+        }
+        Tab::Controls => {
+            let mut out = Vec::with_capacity(BindTarget::ALL.len() + 4);
+            out.push(Header("KEYBOARD"));
+            for target in BindTarget::ALL.into_iter().filter(|t| !t.is_pad()) {
+                out.push(Item(Bind(target)));
+            }
+            out.push(Header("GAMEPAD"));
+            for target in BindTarget::ALL.into_iter().filter(|t| t.is_pad()) {
+                out.push(Item(Bind(target)));
+            }
+            out.push(Header("RESET"));
+            out.push(Item(ResetControls));
+            out
+        }
+    }
+}
+
+fn total_height_u(entries: &[RowKind]) -> f32 {
+    entries.iter().map(|e| e.height_u()).sum()
+}
+
+fn visible_end_from(entries: &[RowKind], start: usize, max_h_u: f32) -> usize {
+    let mut used = 0.0;
+    let mut end = start;
+    while end < entries.len() {
+        let h = entries[end].height_u();
+        if end > start && used + h > max_h_u + 0.5 {
+            break;
+        }
+        used += h;
+        end += 1;
+    }
+    end
+}
+
+fn max_scroll_for(entries: &[RowKind], max_h_u: f32) -> usize {
+    if entries.is_empty() || total_height_u(entries) <= max_h_u + 0.5 {
+        return 0;
+    }
+    let mut acc = 0.0;
+    let mut start = entries.len();
+    while start > 0 {
+        let h = entries[start - 1].height_u();
+        if acc + h > max_h_u + 0.5 {
+            break;
+        }
+        acc += h;
+        start -= 1;
+    }
+    start.min(entries.len().saturating_sub(1))
 }
 
 #[derive(Clone, Copy)]
@@ -569,7 +919,7 @@ const COLOR_PRESETS: [Preset; 20] = [
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorZone {
     Low = 0,
     Mid = 1,
@@ -694,6 +1044,8 @@ struct MenuState {
     selected: usize,
     scroll: usize,
     rgb_open: Option<ColorZone>,
+    seat_group: SeatGroup,
+    seat_group_pinned: bool,
     dirty: bool,
     last_edit: Option<Instant>,
     // Input edge/repeat trackers: [up, down, left, right, confirm, back, prev_tab, next_tab]
@@ -727,10 +1079,12 @@ struct MenuState {
 impl MenuState {
     const fn new() -> Self {
         Self {
-            tab: Tab::Hud,
-            selected: 0,
+            tab: Tab::CamFov,
+            selected: 1,
             scroll: 0,
             rgb_open: None,
+            seat_group: SeatGroup::Car,
+            seat_group_pinned: false,
             dirty: false,
             last_edit: None,
             pad_keys: [RepeatKey::new(); 8],
@@ -784,6 +1138,55 @@ impl MenuState {
         self.dragging_row = None;
     }
 
+    fn effective_seat_group(&self, cur_seat: Option<(VehicleClass, u32)>) -> SeatGroup {
+        if !self.seat_group_pinned
+            && let Some((cls, _)) = cur_seat
+        {
+            SeatGroup::from_vehicle_class(cls)
+        } else {
+            self.seat_group
+        }
+    }
+
+    fn entries(&self) -> Vec<RowKind> {
+        tab_entries(self.tab, self.rgb_open)
+    }
+
+    fn selected_item(&self) -> Option<ItemId> {
+        let entries = self.entries();
+        entries.get(self.selected).and_then(|e| e.item())
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.rgb_open = None;
+        self.dragging_row = None;
+        self.seat_group_pinned = false;
+        self.scroll = 0;
+        self.selected = self
+            .entries()
+            .iter()
+            .position(|e| e.item().is_some())
+            .unwrap_or(0);
+    }
+
+    fn move_selection(&mut self, dir: i32) {
+        let entries = self.entries();
+        let n = entries.len();
+        if n == 0 {
+            return;
+        }
+        let mut idx = self.selected.min(n - 1);
+        for _ in 0..n {
+            idx = (idx as isize + dir as isize).rem_euclid(n as isize) as usize;
+            if entries[idx].item().is_some() {
+                self.selected = idx;
+                self.ensure_selected_visible();
+                return;
+            }
+        }
+    }
+
     fn begin_aim(&mut self, target: AimTarget, now: Instant) {
         self.aim = Some(target);
         self.aim_wait_kb_release = true;
@@ -824,35 +1227,30 @@ impl MenuState {
         }
     }
 
-    fn row_count(&self) -> usize {
-        match self.tab {
-            Tab::Hud => 14,
-            Tab::Colors => {
-                if self.rgb_open.is_some() {
-                    8 + 3
-                } else {
-                    8
-                }
-            }
-            Tab::Shifting => 14,
-            Tab::CamFov => 21,
-            Tab::Seats => 19,
-            Tab::Mirrors => 7,
-            Tab::Controls => BindTarget::ALL.len() + 1,
-        }
-    }
-
     fn clamp_cursor(&mut self) {
-        let count = self.row_count();
-        if count == 0 {
+        let entries = self.entries();
+        if entries.is_empty() {
             self.selected = 0;
             self.scroll = 0;
             return;
         }
-        if self.selected >= count {
-            self.selected = count - 1;
+        if self.selected >= entries.len() {
+            self.selected = entries.len() - 1;
         }
-        let max_scroll = count.saturating_sub(VISIBLE_ROWS);
+        if entries[self.selected].item().is_none() {
+            // Snap to nearest selectable item (preferring forward, then backward).
+            if let Some(next) =
+                (self.selected..entries.len()).find(|&i| entries[i].item().is_some())
+            {
+                self.selected = next;
+            } else if let Some(prev) = (0..self.selected)
+                .rev()
+                .find(|&i| entries[i].item().is_some())
+            {
+                self.selected = prev;
+            }
+        }
+        let max_scroll = max_scroll_for(&entries, MAX_LIST_H_U);
         if self.scroll > max_scroll {
             self.scroll = max_scroll;
         }
@@ -860,10 +1258,27 @@ impl MenuState {
 
     fn ensure_selected_visible(&mut self) {
         self.clamp_cursor();
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
-        } else if self.selected >= self.scroll + VISIBLE_ROWS {
-            self.scroll = self.selected + 1 - VISIBLE_ROWS;
+        let entries = self.entries();
+        if entries.is_empty() {
+            return;
+        }
+        // Keep the section header immediately above the first item of a section in view.
+        let want_top = if self.selected > 0 && entries[self.selected - 1].item().is_none() {
+            self.selected - 1
+        } else {
+            self.selected
+        };
+        if want_top < self.scroll {
+            self.scroll = want_top;
+        }
+        let max_scroll = max_scroll_for(&entries, MAX_LIST_H_U);
+        while self.selected >= visible_end_from(&entries, self.scroll, MAX_LIST_H_U)
+            && self.scroll < max_scroll
+        {
+            self.scroll += 1;
+        }
+        if self.scroll > max_scroll {
+            self.scroll = max_scroll;
         }
     }
 }
@@ -928,6 +1343,7 @@ pub fn toggle() {
         {
             let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
             st.reset_inputs();
+            st.seat_group_pinned = false;
             st.ensure_selected_visible();
         }
         OPEN.store(true, Relaxed);
@@ -982,33 +1398,18 @@ fn step_nav(
         return true;
     }
     if prev_tab {
-        st.tab = st.tab.prev();
-        st.selected = 0;
-        st.scroll = 0;
-        st.rgb_open = None;
-        st.dragging_row = None;
+        st.select_tab(st.tab.prev());
         return false;
     }
     if next_tab {
-        st.tab = st.tab.next();
-        st.selected = 0;
-        st.scroll = 0;
-        st.rgb_open = None;
-        st.dragging_row = None;
+        st.select_tab(st.tab.next());
         return false;
     }
-    let count = st.row_count();
-    if up && count > 0 {
-        st.selected = if st.selected == 0 {
-            count - 1
-        } else {
-            st.selected - 1
-        };
-        st.ensure_selected_visible();
+    if up {
+        st.move_selection(-1);
     }
-    if down && count > 0 {
-        st.selected = (st.selected + 1) % count;
-        st.ensure_selected_visible();
+    if down {
+        st.move_selection(1);
     }
     if left {
         adjust_selected(st, -1, false, now);
@@ -1504,35 +1905,6 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
 
 // ---- Editing logic -----------------------------------------------------------
 
-fn color_row_kind(st: &MenuState, row: usize) -> ColorRow {
-    if let Some(open_zone) = st.rgb_open {
-        let zi = open_zone as usize;
-        if row <= zi {
-            ColorRow::Zone(COLOR_ZONES[row])
-        } else if row <= zi + 3 {
-            ColorRow::Rgb(open_zone, (row - zi - 1) as u8)
-        } else {
-            let rem = row - 3;
-            if rem < COLOR_ZONES.len() {
-                ColorRow::Zone(COLOR_ZONES[rem])
-            } else {
-                ColorRow::ResetAll
-            }
-        }
-    } else if row < COLOR_ZONES.len() {
-        ColorRow::Zone(COLOR_ZONES[row])
-    } else {
-        ColorRow::ResetAll
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ColorRow {
-    Zone(ColorZone),
-    Rgb(ColorZone, u8),
-    ResetAll,
-}
-
 fn find_preset_index(rgb: Option<[u8; 3]>) -> Option<usize> {
     COLOR_PRESETS.iter().position(|p| p.rgb == rgb)
 }
@@ -1563,7 +1935,7 @@ fn adjust_fov(cur: f32, dir: i32) -> f32 {
         }
     } else {
         let next = cur + dir as f32;
-        if next < 60.0 || next > 130.0 {
+        if !(60.0..=130.0).contains(&next) {
             0.0
         } else {
             next
@@ -1571,905 +1943,847 @@ fn adjust_fov(cur: f32, dir: i32) -> f32 {
     }
 }
 
-/// True when `(st.tab, row)` is a draggable slider row.
-fn is_slider_row(st: &MenuState, row: usize) -> bool {
-    match st.tab {
-        Tab::Hud => matches!(row, 2 | 3 | 4 | 5 | 10 | 11 | 12),
-        Tab::Colors => matches!(color_row_kind(st, row), ColorRow::Rgb(_, _)),
-        Tab::Shifting => matches!(row, 5 | 7 | 9 | 11),
-        Tab::CamFov => matches!(row, 5 | 6 | 9 | 12 | 14 | 15 | 17..=20),
-        Tab::Seats => matches!(row, 2 | 3 | 6..=15),
-        Tab::Mirrors => row == 2 && crate::mirrors::live_status().is_some(),
-        Tab::Controls => false,
+/// True when `id` is a draggable slider item.
+fn is_slider_item(id: ItemId) -> bool {
+    use ItemId::*;
+    match id {
+        BaseExposure
+        | SpeedExposure
+        | CameraMotion
+        | ShiftJoltScale
+        | SpeedFovMax
+        | BrakeFovScale
+        | Fov3pFoot
+        | Fov3pVehicle
+        | Fov1pFoot
+        | Fov1pVehicle
+        | SeatClassHeight
+        | SeatClassForward
+        | TrafficDensity
+        | ParkedDensity
+        | CreepStrength
+        | ThrottleCutTime
+        | OverRevGuard
+        | EngineWearScale
+        | SpeedoScale
+        | SpeedoOpacity
+        | SpeedoX
+        | SpeedoY
+        | MinimapZoomDriving
+        | MinimapZoomOnFoot
+        | HdrPaperWhite
+        | ColorRgb(_, _) => true,
+        VisorAngle => crate::mirrors::live_status().is_some(),
+        _ => false,
     }
 }
 
-/// Directly sets a slider row from a normalized `0.0..=1.0` mouse drag position.
-/// Returns `true` if `(st.tab, row)` is a slider row and was updated.
+/// Directly sets a slider item from a normalized `0.0..=1.0` mouse drag position.
+/// Returns `true` if `row` is a slider item and was updated.
 fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> bool {
+    use ItemId::*;
+    let Some(id) = st.entries().get(row).and_then(|e| e.item()) else {
+        return false;
+    };
     let f = frac.clamp(0.0, 1.0);
     let mut cfg_dirty = false;
-    let mut handled = true;
 
-    match st.tab {
-        Tab::Hud => match row {
-            2 => {
-                let v = ((0.5 + f * 2.0) * 20.0).round() / 20.0;
-                config::update_live(|c| c.speedometer_scale = v.clamp(0.5, 2.5), false);
-                cfg_dirty = true;
-            }
-            3 => {
-                let v = ((0.1 + f * 0.9) * 20.0).round() / 20.0;
-                config::update_live(|c| c.speedometer_opacity = v.clamp(0.1, 1.0), false);
-                cfg_dirty = true;
-            }
-            4 => {
-                let v = (f * 100.0).round().clamp(0.0, 100.0);
-                config::update_live(|c| c.speedometer_x = v, false);
-                cfg_dirty = true;
-            }
-            5 => {
-                let v = (f * 100.0).round().clamp(0.0, 100.0);
-                config::update_live(|c| c.speedometer_y = v, false);
-                cfg_dirty = true;
-            }
-            10 => {
-                let v = ((80.0 + f * 920.0) / 10.0).round() * 10.0;
-                config::update_live(|c| c.hdr_paper_white_nits = v.clamp(80.0, 1000.0), false);
-                cfg_dirty = true;
-            }
-            11 => {
-                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
-                let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
-                config::update_live(
-                    |c| {
-                        c.minimap_zoom_driving =
-                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            12 => {
-                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
-                let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
-                config::update_live(
-                    |c| {
-                        c.minimap_zoom_on_foot =
-                            v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            _ => handled = false,
-        },
-
-        Tab::Colors => match color_row_kind(st, row) {
-            ColorRow::Rgb(zone, ch) => {
-                let v = (f * 255.0).round().clamp(0.0, 255.0) as u8;
-                config::update_live(
-                    |c| {
-                        let mut rgb = zone
-                            .get(&c.dial_colors)
-                            .unwrap_or_else(|| zone.fallback_rgb());
-                        rgb[ch as usize] = v;
-                        zone.set(&mut c.dial_colors, Some(rgb));
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            _ => handled = false,
-        },
-
-        Tab::Shifting => match row {
-            5 => {
-                let v = ((0.2 + f * 1.8) * 20.0).round() / 20.0;
-                config::update_live(|c| c.manual_creep_strength = v.clamp(0.2, 2.0), false);
-                cfg_dirty = true;
-            }
-            7 => {
-                let v = (((20.0 + f * 480.0) / 10.0).round() * 10.0).clamp(20.0, 500.0) as u32;
-                config::update_live(|c| c.manual_shift_throttle_cut_ms = v, false);
-                cfg_dirty = true;
-            }
-            9 => {
-                let v = if f < 0.03 {
-                    0.0
-                } else {
-                    (((1.0 + f) * 20.0).round() / 20.0).clamp(1.0, 2.0)
-                };
-                config::update_live(|c| c.manual_over_rev_limit = v, false);
-                cfg_dirty = true;
-            }
-            11 => {
-                let v = (((0.1 + f * 4.9) * 10.0).round() / 10.0).clamp(0.1, 5.0);
-                config::update_live(|c| c.manual_engine_damage_scale = v, false);
-                cfg_dirty = true;
-            }
-            _ => handled = false,
-        },
-
-        Tab::CamFov => match row {
-            5 => {
-                let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
-                config::update_live(|c| c.fp_vehicle_exposure_ev = v, false);
-                cfg_dirty = true;
-            }
-            6 => {
-                let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
-                config::update_live(|c| c.fp_vehicle_speed_exposure_ev = v, false);
-                cfg_dirty = true;
-            }
-            9 => {
-                let v = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0);
-                drivecam::update_config(
-                    |d| d.motion_scale = v,
-                    &[("motion_scale", format!("{v:.2}"))],
-                );
-            }
-            12 => {
-                let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
-                drivecam::update_config(
-                    |d| d.shift_jolt_scale = v,
-                    &[("shift_jolt_scale", format!("{v:.2}"))],
-                );
-            }
-            14 => {
-                let v = (((f * 15.0) * 2.0).round() / 2.0).clamp(0.0, 15.0);
-                drivecam::update_config(
-                    |d| d.speed_fov_deg = v,
-                    &[("speed_fov_deg", format!("{v:.1}"))],
-                );
-            }
-            15 => {
-                let v = (((f * 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
-                drivecam::update_config(
-                    |d| d.brake_fov_scale = v,
-                    &[("brake_fov_scale", format!("{v:.2}"))],
-                );
-            }
-            17..=20 => {
-                let v = if f < 0.03 {
-                    0.0
-                } else {
-                    (60.0 + f * 70.0).round().clamp(60.0, 130.0)
-                };
-                config::update_live(
-                    |c| match row {
-                        17 => c.third_person_foot = v,
-                        18 => c.third_person_vehicle = v,
-                        19 => c.first_person_foot = v,
-                        _ => c.first_person_vehicle = v,
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            _ => handled = false,
-        },
-
-        Tab::Seats => {
-            if row == 2 {
-                let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
-                config::update_live(|c| c.traffic_density = v, false);
-                cfg_dirty = true;
-            } else if row == 3 {
-                let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
-                config::update_live(|c| c.parked_density = v, false);
-                cfg_dirty = true;
-            } else if (6..16).contains(&row) {
-                let ci = row - 6;
-                let v = (((-0.25 + f * 0.50) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
-                let key = match ci {
-                    0 => "car_eye_up_m",
-                    1 => "car_eye_fwd_m",
-                    2 => "bike_eye_up_m",
-                    3 => "bike_eye_fwd_m",
-                    4 => "quad_eye_up_m",
-                    5 => "quad_eye_fwd_m",
-                    6 => "boat_eye_up_m",
-                    7 => "boat_eye_fwd_m",
-                    8 => "aircraft_eye_up_m",
-                    _ => "aircraft_eye_fwd_m",
-                };
-                drivecam::update_config(
-                    |d| match ci {
-                        0 => d.car_eye_up_m = v,
-                        1 => d.car_eye_fwd_m = v,
-                        2 => d.bike_eye_up_m = v,
-                        3 => d.bike_eye_fwd_m = v,
-                        4 => d.quad_eye_up_m = v,
-                        5 => d.quad_eye_fwd_m = v,
-                        6 => d.boat_eye_up_m = v,
-                        7 => d.boat_eye_fwd_m = v,
-                        8 => d.aircraft_eye_up_m = v,
-                        _ => d.aircraft_eye_fwd_m = v,
-                    },
-                    &[(key, format!("{v:.3}"))],
-                );
+    match id {
+        SpeedoScale => {
+            let v = ((0.5 + f * 2.0) * 20.0).round() / 20.0;
+            config::update_live(|c| c.speedometer_scale = v.clamp(0.5, 2.5), false);
+            cfg_dirty = true;
+        }
+        SpeedoOpacity => {
+            let v = ((0.1 + f * 0.9) * 20.0).round() / 20.0;
+            config::update_live(|c| c.speedometer_opacity = v.clamp(0.1, 1.0), false);
+            cfg_dirty = true;
+        }
+        SpeedoX => {
+            let v = (f * 100.0).round().clamp(0.0, 100.0);
+            config::update_live(|c| c.speedometer_x = v, false);
+            cfg_dirty = true;
+        }
+        SpeedoY => {
+            let v = (f * 100.0).round().clamp(0.0, 100.0);
+            config::update_live(|c| c.speedometer_y = v, false);
+            cfg_dirty = true;
+        }
+        HdrPaperWhite => {
+            let v = ((80.0 + f * 920.0) / 10.0).round() * 10.0;
+            config::update_live(|c| c.hdr_paper_white_nits = v.clamp(80.0, 1000.0), false);
+            cfg_dirty = true;
+        }
+        MinimapZoomDriving => {
+            let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+            let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
+            config::update_live(
+                |c| {
+                    c.minimap_zoom_driving =
+                        v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        MinimapZoomOnFoot => {
+            let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+            let v = ((crate::minimap::ZOOM_MIN + f * span) * 20.0).round() / 20.0;
+            config::update_live(
+                |c| {
+                    c.minimap_zoom_on_foot =
+                        v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ColorRgb(zone, ch) => {
+            let v = (f * 255.0).round().clamp(0.0, 255.0) as u8;
+            config::update_live(
+                |c| {
+                    let mut rgb = zone
+                        .get(&c.dial_colors)
+                        .unwrap_or_else(|| zone.fallback_rgb());
+                    rgb[ch as usize] = v;
+                    zone.set(&mut c.dial_colors, Some(rgb));
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        CreepStrength => {
+            let v = ((0.2 + f * 1.8) * 20.0).round() / 20.0;
+            config::update_live(|c| c.manual_creep_strength = v.clamp(0.2, 2.0), false);
+            cfg_dirty = true;
+        }
+        ThrottleCutTime => {
+            let v = (((20.0 + f * 480.0) / 10.0).round() * 10.0).clamp(20.0, 500.0) as u32;
+            config::update_live(|c| c.manual_shift_throttle_cut_ms = v, false);
+            cfg_dirty = true;
+        }
+        OverRevGuard => {
+            let v = if f < 0.03 {
+                0.0
             } else {
-                handled = false;
+                (((1.0 + f) * 20.0).round() / 20.0).clamp(1.0, 2.0)
+            };
+            config::update_live(|c| c.manual_over_rev_limit = v, false);
+            cfg_dirty = true;
+        }
+        EngineWearScale => {
+            let v = (((0.1 + f * 4.9) * 10.0).round() / 10.0).clamp(0.1, 5.0);
+            config::update_live(|c| c.manual_engine_damage_scale = v, false);
+            cfg_dirty = true;
+        }
+        BaseExposure => {
+            let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
+            config::update_live(|c| c.fp_vehicle_exposure_ev = v, false);
+            cfg_dirty = true;
+        }
+        SpeedExposure => {
+            let v = (((-4.0 + f * 6.0) * 10.0).round() / 10.0).clamp(-4.0, 2.0);
+            config::update_live(|c| c.fp_vehicle_speed_exposure_ev = v, false);
+            cfg_dirty = true;
+        }
+        CameraMotion => {
+            let v = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0);
+            drivecam::update_config(
+                |d| d.motion_scale = v,
+                &[("motion_scale", format!("{v:.2}"))],
+            );
+        }
+        ShiftJoltScale => {
+            let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
+            drivecam::update_config(
+                |d| d.shift_jolt_scale = v,
+                &[("shift_jolt_scale", format!("{v:.2}"))],
+            );
+        }
+        SpeedFovMax => {
+            let v = (((f * 15.0) * 2.0).round() / 2.0).clamp(0.0, 15.0);
+            drivecam::update_config(
+                |d| d.speed_fov_deg = v,
+                &[("speed_fov_deg", format!("{v:.1}"))],
+            );
+        }
+        BrakeFovScale => {
+            let v = (((f * 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
+            drivecam::update_config(
+                |d| d.brake_fov_scale = v,
+                &[("brake_fov_scale", format!("{v:.2}"))],
+            );
+        }
+        Fov3pFoot | Fov3pVehicle | Fov1pFoot | Fov1pVehicle => {
+            let v = if f < 0.03 {
+                0.0
+            } else {
+                (60.0 + f * 70.0).round().clamp(60.0, 130.0)
+            };
+            config::update_live(
+                |c| match id {
+                    Fov3pFoot => c.third_person_foot = v,
+                    Fov3pVehicle => c.third_person_vehicle = v,
+                    Fov1pFoot => c.first_person_foot = v,
+                    _ => c.first_person_vehicle = v,
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        TrafficDensity => {
+            let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
+            config::update_live(|c| c.traffic_density = v, false);
+            cfg_dirty = true;
+        }
+        ParkedDensity => {
+            let v = (((f * 3.0) * 10.0).round() / 10.0).clamp(0.0, 3.0);
+            config::update_live(|c| c.parked_density = v, false);
+            cfg_dirty = true;
+        }
+        SeatClassHeight | SeatClassForward => {
+            let grp = st.effective_seat_group(drivecam::current_vehicle_seat());
+            let v = (((-0.25 + f * 0.50) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
+            let (up_key, fwd_key) = grp.keys();
+            if id == SeatClassHeight {
+                drivecam::update_config(|d| grp.set_up(d, v), &[(up_key, format!("{v:.3}"))]);
+            } else {
+                drivecam::update_config(|d| grp.set_fwd(d, v), &[(fwd_key, format!("{v:.3}"))]);
             }
         }
-
-        Tab::Mirrors => {
-            if crate::mirrors::live_status().is_some() && row == 2 {
-                let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
-                let v = (((-max + f * (2.0 * max)) / 5.0).round() * 5.0).clamp(-max, max);
-                crate::mirrors::update_current(|m| m.visor_angle_deg = v);
-            } else {
-                handled = false;
-            }
+        VisorAngle if crate::mirrors::live_status().is_some() => {
+            let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
+            let v = (((-max + f * (2.0 * max)) / 5.0).round() * 5.0).clamp(-max, max);
+            crate::mirrors::update_current(|m| m.visor_angle_deg = v);
         }
-
-        Tab::Controls => handled = false,
+        _ => return false,
     }
 
     if cfg_dirty {
         st.dirty = true;
         st.last_edit = Some(now);
     }
-    handled
+    true
 }
 
 fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
+    use ItemId::*;
+    let Some(id) = st.selected_item() else {
+        return;
+    };
     let step_dir = if confirm && dir == 0 { 1 } else { dir };
     let mut cfg_dirty = false;
 
-    match st.tab {
-        Tab::Hud => match st.selected {
-            0 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_layout = if step_dir >= 0 {
-                            c.speedometer_layout.next_cycle()
-                        } else {
-                            c.speedometer_layout.prev_cycle()
-                        };
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            1 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer = if step_dir >= 0 {
-                            c.speedometer.next_cycle()
-                        } else {
-                            c.speedometer.prev_cycle()
-                        };
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            2 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_scale =
-                            ((c.speedometer_scale + dir as f32 * 0.05) * 20.0).round() / 20.0;
-                        c.speedometer_scale = c.speedometer_scale.clamp(0.5, 2.5);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            3 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_opacity =
-                            ((c.speedometer_opacity + dir as f32 * 0.05) * 20.0).round() / 20.0;
-                        c.speedometer_opacity = c.speedometer_opacity.clamp(0.1, 1.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            4 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_x = (c.speedometer_x + dir as f32).round().clamp(0.0, 100.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            5 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_y = (c.speedometer_y + dir as f32).round().clamp(0.0, 100.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            6 => {
-                config::update_live(|c| c.speedometer_demo = !c.speedometer_demo, false);
-                cfg_dirty = true;
-            }
-            7 => {
-                config::update_live(|c| c.speedometer_odometer = !c.speedometer_odometer, false);
-                cfg_dirty = true;
-            }
-            8 => {
-                config::update_live(
-                    |c| {
-                        c.speedometer_odometer_per_vehicle = !c.speedometer_odometer_per_vehicle;
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            9 if config::snapshot().speedometer_odometer_per_vehicle => {
-                config::update_live(
-                    |c| c.speedometer_odometer_realism = !c.speedometer_odometer_realism,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            10 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.hdr_paper_white_nits =
-                            (c.hdr_paper_white_nits + dir as f32 * 10.0).clamp(80.0, 1000.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            11 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.minimap_zoom_driving =
-                            ((c.minimap_zoom_driving + dir as f32 * 0.05) * 20.0).round() / 20.0;
-                        c.minimap_zoom_driving = c
-                            .minimap_zoom_driving
-                            .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            12 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.minimap_zoom_on_foot =
-                            ((c.minimap_zoom_on_foot + dir as f32 * 0.05) * 20.0).round() / 20.0;
-                        c.minimap_zoom_on_foot = c
-                            .minimap_zoom_on_foot
-                            .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            13 if confirm => {
-                let def = Config::default();
-                config::update_live(
-                    |c| {
-                        c.speedometer = def.speedometer;
-                        c.speedometer_layout = def.speedometer_layout;
-                        c.speedometer_scale = def.speedometer_scale;
-                        c.speedometer_opacity = def.speedometer_opacity;
-                        c.speedometer_x = def.speedometer_x;
-                        c.speedometer_y = def.speedometer_y;
-                        c.speedometer_demo = def.speedometer_demo;
-                        c.speedometer_odometer = def.speedometer_odometer;
-                        c.speedometer_odometer_per_vehicle = def.speedometer_odometer_per_vehicle;
-                        c.speedometer_odometer_realism = def.speedometer_odometer_realism;
-                        c.hdr_paper_white_nits = def.hdr_paper_white_nits;
-                        c.minimap_zoom_driving = def.minimap_zoom_driving;
-                        c.minimap_zoom_on_foot = def.minimap_zoom_on_foot;
-                    },
-                    true,
-                );
-            }
-            _ => {}
-        },
+    match id {
+        // ---- CAMERA ----
+        FirstPerson => {
+            config::update_live(|c| c.first_person = !c.first_person, false);
+            cfg_dirty = true;
+        }
+        FirstPersonDrivingOnly => {
+            config::update_live(
+                |c| c.first_person_driving_only = !c.first_person_driving_only,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        PhoneFocus => {
+            config::update_live(|c| c.phone_focus = !c.phone_focus, false);
+            cfg_dirty = true;
+        }
+        FovLodFix => {
+            config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
+            cfg_dirty = true;
+        }
+        VehicleEntryForward => {
+            config::update_live(
+                |c| c.vehicle_entry_forward = !c.vehicle_entry_forward,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        BaseExposure if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.fp_vehicle_exposure_ev =
+                        ((c.fp_vehicle_exposure_ev + dir as f32 * 0.1) * 10.0).round() / 10.0;
+                    c.fp_vehicle_exposure_ev = c.fp_vehicle_exposure_ev.clamp(-4.0, 2.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedExposure if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.fp_vehicle_speed_exposure_ev =
+                        ((c.fp_vehicle_speed_exposure_ev + dir as f32 * 0.1) * 10.0).round() / 10.0;
+                    c.fp_vehicle_speed_exposure_ev =
+                        c.fp_vehicle_speed_exposure_ev.clamp(-4.0, 2.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        DriveCamEnabled => {
+            config::update_live(|c| c.drivecam_enabled = !c.drivecam_enabled, false);
+            cfg_dirty = true;
+        }
+        DriveCamActive => {
+            let cur = drivecam::config_snapshot();
+            let next = !cur.drivecam_active;
+            drivecam::update_config(
+                |d| d.drivecam_active = next,
+                &[("drivecam_active", next.to_string())],
+            );
+        }
+        CameraMotion if dir != 0 => {
+            let cur = drivecam::config_snapshot();
+            let next =
+                (((cur.motion_scale + dir as f32 * 0.05) * 20.0).round() / 20.0).clamp(0.0, 1.0);
+            drivecam::update_config(
+                |d| d.motion_scale = next,
+                &[("motion_scale", format!("{next:.2}"))],
+            );
+        }
+        VerticalLook => {
+            let cur = drivecam::config_snapshot();
+            let next = !cur.vertical_look_enabled;
+            drivecam::update_config(
+                |d| d.vertical_look_enabled = next,
+                &[("vertical_look_enabled", next.to_string())],
+            );
+        }
+        ShiftJolt => {
+            let cur = drivecam::config_snapshot();
+            let next = !cur.shift_jolt_enabled;
+            drivecam::update_config(
+                |d| d.shift_jolt_enabled = next,
+                &[("shift_jolt_enabled", next.to_string())],
+            );
+        }
+        ShiftJoltScale if dir != 0 => {
+            let cur = drivecam::config_snapshot();
+            let next =
+                (((cur.shift_jolt_scale + dir as f32 * 0.1) * 10.0).round() / 10.0).clamp(0.0, 3.0);
+            drivecam::update_config(
+                |d| d.shift_jolt_scale = next,
+                &[("shift_jolt_scale", format!("{next:.2}"))],
+            );
+        }
+        SpeedFovBoost => {
+            let cur = drivecam::config_snapshot();
+            let next = !cur.speed_fov_enabled;
+            drivecam::update_config(
+                |d| d.speed_fov_enabled = next,
+                &[("speed_fov_enabled", next.to_string())],
+            );
+        }
+        SpeedFovMax if dir != 0 => {
+            let cur = drivecam::config_snapshot();
+            let next =
+                (((cur.speed_fov_deg + dir as f32 * 0.5) * 2.0).round() / 2.0).clamp(0.0, 15.0);
+            drivecam::update_config(
+                |d| d.speed_fov_deg = next,
+                &[("speed_fov_deg", format!("{next:.1}"))],
+            );
+        }
+        BrakeFovScale if dir != 0 => {
+            let cur = drivecam::config_snapshot();
+            let next =
+                (((cur.brake_fov_scale + dir as f32 * 0.1) * 10.0).round() / 10.0).clamp(0.0, 2.0);
+            drivecam::update_config(
+                |d| d.brake_fov_scale = next,
+                &[("brake_fov_scale", format!("{next:.2}"))],
+            );
+        }
+        FovEnabled => {
+            config::update_live(|c| c.fov_enabled = !c.fov_enabled, false);
+            cfg_dirty = true;
+        }
+        Fov3pFoot if dir != 0 || confirm => {
+            config::update_live(
+                |c| c.third_person_foot = adjust_fov(c.third_person_foot, step_dir),
+                false,
+            );
+            cfg_dirty = true;
+        }
+        Fov3pVehicle if dir != 0 || confirm => {
+            config::update_live(
+                |c| c.third_person_vehicle = adjust_fov(c.third_person_vehicle, step_dir),
+                false,
+            );
+            cfg_dirty = true;
+        }
+        Fov1pFoot if dir != 0 || confirm => {
+            config::update_live(
+                |c| c.first_person_foot = adjust_fov(c.first_person_foot, step_dir),
+                false,
+            );
+            cfg_dirty = true;
+        }
+        Fov1pVehicle if dir != 0 || confirm => {
+            config::update_live(
+                |c| c.first_person_vehicle = adjust_fov(c.first_person_vehicle, step_dir),
+                false,
+            );
+            cfg_dirty = true;
+        }
 
-        Tab::Colors => match color_row_kind(st, st.selected) {
-            ColorRow::Zone(zone) => {
-                if confirm {
-                    st.rgb_open = if st.rgb_open == Some(zone) {
-                        None
-                    } else {
-                        Some(zone)
-                    };
-                    st.ensure_selected_visible();
-                } else if dir != 0 {
-                    config::update_live(
-                        |c| {
-                            let cur = zone.get(&c.dial_colors);
-                            let next = cycle_preset(cur, dir);
-                            zone.set(&mut c.dial_colors, next);
-                        },
-                        false,
-                    );
-                    cfg_dirty = true;
+        // ---- VEHICLE ----
+        RepairVehicle if confirm => crate::fov::queue_repair_vehicle(),
+        FillFuel if confirm => crate::fuel::request_fill(),
+        HazardLights if confirm || dir != 0 => crate::mirrors::request_hazards(),
+        AllWindows if confirm || dir != 0 => crate::mirrors::request_windows(),
+        AdjustVehicleCamera if confirm => {
+            if let Some((cls, hash)) = drivecam::current_vehicle_seat()
+                && hash != 0
+            {
+                if drivecam::saved_vehicle_eye(hash).is_some() {
+                    drivecam::use_vehicle_eye(cls, hash, true);
                 }
+                st.begin_aim(AimTarget::Camera, now);
             }
-            ColorRow::Rgb(zone, ch) if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        let mut rgb = zone
-                            .get(&c.dial_colors)
-                            .unwrap_or_else(|| zone.fallback_rgb());
-                        let v = (i32::from(rgb[ch as usize]) + dir * 5).clamp(0, 255) as u8;
-                        rgb[ch as usize] = v;
-                        zone.set(&mut c.dial_colors, Some(rgb));
-                    },
-                    false,
-                );
-                cfg_dirty = true;
+        }
+        CameraPositionSource if confirm || dir != 0 => {
+            if let Some((cls, hash)) = drivecam::current_vehicle_seat()
+                && hash != 0
+            {
+                let own = drivecam::vehicle_eye_override(hash).is_some();
+                drivecam::use_vehicle_eye(cls, hash, !own);
             }
-            ColorRow::ResetAll if confirm => {
-                st.rgb_open = None;
-                config::update_live(|c| c.dial_colors = DialColors::default(), true);
-                st.ensure_selected_visible();
-            }
-            _ => {}
-        },
-
-        Tab::Shifting => match st.selected {
-            0 => {
-                config::update_live(|c| c.manual_enabled = !c.manual_enabled, false);
-                cfg_dirty = true;
-            }
-            1 => {
-                manual_gearbox::set_manual(!manual_gearbox::is_manual());
-            }
-            2 => {
-                config::update_live(|c| c.manual_start_on = !c.manual_start_on, false);
-                cfg_dirty = true;
-            }
-            3 => {
-                config::update_live(
-                    |c| {
-                        c.manual_input = match (c.manual_input, step_dir >= 0) {
-                            (InputMode::Auto, true) | (InputMode::Keyboard, false) => {
-                                InputMode::Gamepad
-                            }
-                            (InputMode::Gamepad, true) | (InputMode::Auto, false) => {
-                                InputMode::Keyboard
-                            }
-                            (InputMode::Keyboard, true) | (InputMode::Gamepad, false) => {
-                                InputMode::Auto
-                            }
-                        };
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            4 => {
-                config::update_live(|c| c.manual_idle_creep = !c.manual_idle_creep, false);
-                cfg_dirty = true;
-            }
-            5 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.manual_creep_strength =
-                            ((c.manual_creep_strength + dir as f32 * 0.05) * 20.0).round() / 20.0;
-                        c.manual_creep_strength = c.manual_creep_strength.clamp(0.2, 2.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            6 => {
-                config::update_live(
-                    |c| c.manual_shift_throttle_cut = !c.manual_shift_throttle_cut,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            7 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        let next =
-                            (c.manual_shift_throttle_cut_ms as i32 + dir * 10).clamp(20, 500);
-                        c.manual_shift_throttle_cut_ms = next as u32;
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            8 => {
-                config::update_live(
-                    |c| c.manual_auto_clutch_when_armed = !c.manual_auto_clutch_when_armed,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            9 if dir != 0 || confirm => {
-                config::update_live(
-                    |c| {
-                        if c.manual_over_rev_limit <= 0.0 {
-                            c.manual_over_rev_limit = if step_dir > 0 { 1.0 } else { 2.0 };
-                        } else {
-                            let next = ((c.manual_over_rev_limit + step_dir as f32 * 0.05) * 20.0)
-                                .round()
-                                / 20.0;
-                            if !(1.0..=2.0).contains(&next) {
-                                c.manual_over_rev_limit = 0.0;
-                            } else {
-                                c.manual_over_rev_limit = next;
-                            }
-                        }
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            10 => {
-                config::update_live(|c| c.manual_engine_damage = !c.manual_engine_damage, false);
-                cfg_dirty = true;
-            }
-            11 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.manual_engine_damage_scale =
-                            ((c.manual_engine_damage_scale + dir as f32 * 0.1) * 10.0).round()
-                                / 10.0;
-                        c.manual_engine_damage_scale = c.manual_engine_damage_scale.clamp(0.1, 5.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            12 => {
-                config::update_live(|c| c.manual_stall_engine = !c.manual_stall_engine, false);
-                cfg_dirty = true;
-            }
-            13 => {
-                config::update_live(
-                    |c| c.manual_brake_reverses = !c.manual_brake_reverses,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            _ => {}
-        },
-
-        Tab::CamFov => match st.selected {
-            0 => {
-                config::update_live(|c| c.first_person = !c.first_person, false);
-                cfg_dirty = true;
-            }
-            1 => {
-                config::update_live(
-                    |c| c.first_person_driving_only = !c.first_person_driving_only,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            2 => {
-                config::update_live(|c| c.phone_focus = !c.phone_focus, false);
-                cfg_dirty = true;
-            }
-            3 => {
-                config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
-                cfg_dirty = true;
-            }
-            4 => {
-                config::update_live(
-                    |c| c.vehicle_entry_forward = !c.vehicle_entry_forward,
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            5 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.fp_vehicle_exposure_ev =
-                            ((c.fp_vehicle_exposure_ev + dir as f32 * 0.1) * 10.0).round() / 10.0;
-                        c.fp_vehicle_exposure_ev = c.fp_vehicle_exposure_ev.clamp(-4.0, 2.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            6 if dir != 0 => {
-                config::update_live(
-                    |c| {
-                        c.fp_vehicle_speed_exposure_ev =
-                            ((c.fp_vehicle_speed_exposure_ev + dir as f32 * 0.1) * 10.0).round()
-                                / 10.0;
-                        c.fp_vehicle_speed_exposure_ev =
-                            c.fp_vehicle_speed_exposure_ev.clamp(-4.0, 2.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            7 => {
-                config::update_live(|c| c.drivecam_enabled = !c.drivecam_enabled, false);
-                cfg_dirty = true;
-            }
-            8 => {
-                let cur = drivecam::config_snapshot();
-                let next = !cur.drivecam_active;
+        }
+        SeatClassSelect if dir != 0 || confirm => {
+            let cur = st.effective_seat_group(drivecam::current_vehicle_seat());
+            st.seat_group = cur.step(step_dir);
+            st.seat_group_pinned = true;
+        }
+        SeatClassHeight | SeatClassForward if dir != 0 => {
+            let grp = st.effective_seat_group(drivecam::current_vehicle_seat());
+            let cur = drivecam::config_snapshot();
+            let (cur_up, cur_fwd) = grp.get(&cur);
+            let step =
+                |v: f32| (((v + dir as f32 * 0.005) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
+            let (up_key, fwd_key) = grp.keys();
+            if id == SeatClassHeight {
+                let next = step(cur_up);
+                drivecam::update_config(|d| grp.set_up(d, next), &[(up_key, format!("{next:.3}"))]);
+            } else {
+                let next = step(cur_fwd);
                 drivecam::update_config(
-                    |d| d.drivecam_active = next,
-                    &[("drivecam_active", next.to_string())],
-                );
-            }
-            9 if dir != 0 => {
-                let cur = drivecam::config_snapshot();
-                let next = (((cur.motion_scale + dir as f32 * 0.05) * 20.0).round() / 20.0)
-                    .clamp(0.0, 1.0);
-                drivecam::update_config(
-                    |d| d.motion_scale = next,
-                    &[("motion_scale", format!("{next:.2}"))],
-                );
-            }
-            10 => {
-                let cur = drivecam::config_snapshot();
-                let next = !cur.vertical_look_enabled;
-                drivecam::update_config(
-                    |d| d.vertical_look_enabled = next,
-                    &[("vertical_look_enabled", next.to_string())],
-                );
-            }
-            11 => {
-                let cur = drivecam::config_snapshot();
-                let next = !cur.shift_jolt_enabled;
-                drivecam::update_config(
-                    |d| d.shift_jolt_enabled = next,
-                    &[("shift_jolt_enabled", next.to_string())],
-                );
-            }
-            12 if dir != 0 => {
-                let cur = drivecam::config_snapshot();
-                let next = (((cur.shift_jolt_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
-                    .clamp(0.0, 3.0);
-                drivecam::update_config(
-                    |d| d.shift_jolt_scale = next,
-                    &[("shift_jolt_scale", format!("{next:.2}"))],
-                );
-            }
-            13 => {
-                let cur = drivecam::config_snapshot();
-                let next = !cur.speed_fov_enabled;
-                drivecam::update_config(
-                    |d| d.speed_fov_enabled = next,
-                    &[("speed_fov_enabled", next.to_string())],
-                );
-            }
-            14 if dir != 0 => {
-                let cur = drivecam::config_snapshot();
-                let next =
-                    (((cur.speed_fov_deg + dir as f32 * 0.5) * 2.0).round() / 2.0).clamp(0.0, 15.0);
-                drivecam::update_config(
-                    |d| d.speed_fov_deg = next,
-                    &[("speed_fov_deg", format!("{next:.1}"))],
-                );
-            }
-            15 if dir != 0 => {
-                let cur = drivecam::config_snapshot();
-                let next = (((cur.brake_fov_scale + dir as f32 * 0.1) * 10.0).round() / 10.0)
-                    .clamp(0.0, 2.0);
-                drivecam::update_config(
-                    |d| d.brake_fov_scale = next,
-                    &[("brake_fov_scale", format!("{next:.2}"))],
-                );
-            }
-            16 => {
-                config::update_live(|c| c.fov_enabled = !c.fov_enabled, false);
-                cfg_dirty = true;
-            }
-            17 if dir != 0 || confirm => {
-                config::update_live(
-                    |c| c.third_person_foot = adjust_fov(c.third_person_foot, step_dir),
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            18 if dir != 0 || confirm => {
-                config::update_live(
-                    |c| c.third_person_vehicle = adjust_fov(c.third_person_vehicle, step_dir),
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            19 if dir != 0 || confirm => {
-                config::update_live(
-                    |c| c.first_person_foot = adjust_fov(c.first_person_foot, step_dir),
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            20 if dir != 0 || confirm => {
-                config::update_live(
-                    |c| c.first_person_vehicle = adjust_fov(c.first_person_vehicle, step_dir),
-                    false,
-                );
-                cfg_dirty = true;
-            }
-            _ => {}
-        },
-
-        Tab::Seats => {
-            if st.selected == 0 {
-                if confirm {
-                    crate::fov::queue_repair_vehicle();
-                }
-            } else if st.selected == 1 {
-                if confirm {
-                    crate::fuel::request_fill();
-                }
-            } else if st.selected == 17 {
-                if confirm {
-                    crate::mirrors::request_hazards();
-                }
-            } else if st.selected == 18 {
-                if confirm {
-                    crate::mirrors::request_windows();
-                }
-            } else if st.selected == 2 && dir != 0 {
-                config::update_live(
-                    |c| {
-                        c.traffic_density =
-                            (((c.traffic_density + dir as f32 * 0.1) * 10.0).round() / 10.0)
-                                .clamp(0.0, 3.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            } else if st.selected == 3 && dir != 0 {
-                config::update_live(
-                    |c| {
-                        c.parked_density = (((c.parked_density + dir as f32 * 0.1) * 10.0).round()
-                            / 10.0)
-                            .clamp(0.0, 3.0);
-                    },
-                    false,
-                );
-                cfg_dirty = true;
-            } else if st.selected == 4 {
-                if confirm
-                    && let Some((cls, hash)) = drivecam::current_vehicle_seat()
-                    && hash != 0
-                {
-                    if drivecam::saved_vehicle_eye(hash).is_some() {
-                        drivecam::use_vehicle_eye(cls, hash, true);
-                    }
-                    st.begin_aim(AimTarget::Camera, now);
-                }
-            } else if st.selected == 5 {
-                if (confirm || dir != 0)
-                    && let Some((cls, hash)) = drivecam::current_vehicle_seat()
-                    && hash != 0
-                {
-                    let own = drivecam::vehicle_eye_override(hash).is_some();
-                    drivecam::use_vehicle_eye(cls, hash, !own);
-                }
-            } else if st.selected == 16 {
-                if confirm {
-                    let def = DriveCamConfig::default();
-                    let pairs = [
-                        ("car_eye_up_m", format!("{:.3}", def.car_eye_up_m)),
-                        ("car_eye_fwd_m", format!("{:.3}", def.car_eye_fwd_m)),
-                        ("bike_eye_up_m", format!("{:.3}", def.bike_eye_up_m)),
-                        ("bike_eye_fwd_m", format!("{:.3}", def.bike_eye_fwd_m)),
-                        ("quad_eye_up_m", format!("{:.3}", def.quad_eye_up_m)),
-                        ("quad_eye_fwd_m", format!("{:.3}", def.quad_eye_fwd_m)),
-                        ("boat_eye_up_m", format!("{:.3}", def.boat_eye_up_m)),
-                        ("boat_eye_fwd_m", format!("{:.3}", def.boat_eye_fwd_m)),
-                        ("aircraft_eye_up_m", format!("{:.3}", def.aircraft_eye_up_m)),
-                        (
-                            "aircraft_eye_fwd_m",
-                            format!("{:.3}", def.aircraft_eye_fwd_m),
-                        ),
-                    ];
-                    drivecam::update_config(
-                        |d| {
-                            d.car_eye_up_m = def.car_eye_up_m;
-                            d.car_eye_fwd_m = def.car_eye_fwd_m;
-                            d.bike_eye_up_m = def.bike_eye_up_m;
-                            d.bike_eye_fwd_m = def.bike_eye_fwd_m;
-                            d.quad_eye_up_m = def.quad_eye_up_m;
-                            d.quad_eye_fwd_m = def.quad_eye_fwd_m;
-                            d.boat_eye_up_m = def.boat_eye_up_m;
-                            d.boat_eye_fwd_m = def.boat_eye_fwd_m;
-                            d.aircraft_eye_up_m = def.aircraft_eye_up_m;
-                            d.aircraft_eye_fwd_m = def.aircraft_eye_fwd_m;
-                        },
-                        &pairs,
-                    );
-                }
-            } else if (6..16).contains(&st.selected) && dir != 0 {
-                let ci = st.selected - 6;
-                let delta = dir as f32 * 0.005;
-                let step = |v: f32| (((v + delta) * 200.0).round() / 200.0).clamp(-0.25, 0.25);
-                let cur = drivecam::config_snapshot();
-                let (key, next) = match ci {
-                    0 => ("car_eye_up_m", step(cur.car_eye_up_m)),
-                    1 => ("car_eye_fwd_m", step(cur.car_eye_fwd_m)),
-                    2 => ("bike_eye_up_m", step(cur.bike_eye_up_m)),
-                    3 => ("bike_eye_fwd_m", step(cur.bike_eye_fwd_m)),
-                    4 => ("quad_eye_up_m", step(cur.quad_eye_up_m)),
-                    5 => ("quad_eye_fwd_m", step(cur.quad_eye_fwd_m)),
-                    6 => ("boat_eye_up_m", step(cur.boat_eye_up_m)),
-                    7 => ("boat_eye_fwd_m", step(cur.boat_eye_fwd_m)),
-                    8 => ("aircraft_eye_up_m", step(cur.aircraft_eye_up_m)),
-                    _ => ("aircraft_eye_fwd_m", step(cur.aircraft_eye_fwd_m)),
-                };
-                drivecam::update_config(
-                    |d| match ci {
-                        0 => d.car_eye_up_m = next,
-                        1 => d.car_eye_fwd_m = next,
-                        2 => d.bike_eye_up_m = next,
-                        3 => d.bike_eye_fwd_m = next,
-                        4 => d.quad_eye_up_m = next,
-                        5 => d.quad_eye_fwd_m = next,
-                        6 => d.boat_eye_up_m = next,
-                        7 => d.boat_eye_fwd_m = next,
-                        8 => d.aircraft_eye_up_m = next,
-                        _ => d.aircraft_eye_fwd_m = next,
-                    },
-                    &[(key, format!("{next:.3}"))],
+                    |d| grp.set_fwd(d, next),
+                    &[(fwd_key, format!("{next:.3}"))],
                 );
             }
         }
+        ResetAllSeats if confirm => {
+            let def = DriveCamConfig::default();
+            let pairs = [
+                ("car_eye_up_m", format!("{:.3}", def.car_eye_up_m)),
+                ("car_eye_fwd_m", format!("{:.3}", def.car_eye_fwd_m)),
+                ("bike_eye_up_m", format!("{:.3}", def.bike_eye_up_m)),
+                ("bike_eye_fwd_m", format!("{:.3}", def.bike_eye_fwd_m)),
+                ("quad_eye_up_m", format!("{:.3}", def.quad_eye_up_m)),
+                ("quad_eye_fwd_m", format!("{:.3}", def.quad_eye_fwd_m)),
+                ("boat_eye_up_m", format!("{:.3}", def.boat_eye_up_m)),
+                ("boat_eye_fwd_m", format!("{:.3}", def.boat_eye_fwd_m)),
+                ("aircraft_eye_up_m", format!("{:.3}", def.aircraft_eye_up_m)),
+                (
+                    "aircraft_eye_fwd_m",
+                    format!("{:.3}", def.aircraft_eye_fwd_m),
+                ),
+            ];
+            drivecam::update_config(
+                |d| {
+                    d.car_eye_up_m = def.car_eye_up_m;
+                    d.car_eye_fwd_m = def.car_eye_fwd_m;
+                    d.bike_eye_up_m = def.bike_eye_up_m;
+                    d.bike_eye_fwd_m = def.bike_eye_fwd_m;
+                    d.quad_eye_up_m = def.quad_eye_up_m;
+                    d.quad_eye_fwd_m = def.quad_eye_fwd_m;
+                    d.boat_eye_up_m = def.boat_eye_up_m;
+                    d.boat_eye_fwd_m = def.boat_eye_fwd_m;
+                    d.aircraft_eye_up_m = def.aircraft_eye_up_m;
+                    d.aircraft_eye_fwd_m = def.aircraft_eye_fwd_m;
+                },
+                &pairs,
+            );
+        }
+        TrafficDensity if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.traffic_density = (((c.traffic_density + dir as f32 * 0.1) * 10.0).round()
+                        / 10.0)
+                        .clamp(0.0, 3.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ParkedDensity if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.parked_density = (((c.parked_density + dir as f32 * 0.1) * 10.0).round()
+                        / 10.0)
+                        .clamp(0.0, 3.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
 
-        Tab::Mirrors => match st.selected {
-            0 => {
-                if confirm || dir != 0 {
-                    crate::mirrors::toggle_driver_visor();
-                }
+        // ---- MIRRORS ----
+        AimMirrorLeft | AimMirrorRight | AimMirrorRear if confirm => {
+            let target = match id {
+                AimMirrorLeft => AimMirror::Left,
+                AimMirrorRight => AimMirror::Right,
+                _ => AimMirror::Rear,
+            };
+            if let Some(live) = crate::mirrors::live_status()
+                && live.bones[target.bone_kind() as usize] == crate::mirrors::BoneStatus::Active
+            {
+                st.begin_aim(AimTarget::Mirror(target), now);
             }
-            1 => {
-                if confirm || dir != 0 {
-                    crate::mirrors::toggle_passenger_visor();
-                }
-            }
-            2 if dir != 0 => {
-                crate::mirrors::update_current(|m| {
-                    let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
-                    m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-max, max);
-                });
-            }
-            3..=5 if confirm => {
-                let target = match st.selected {
-                    3 => AimMirror::Left,
-                    4 => AimMirror::Right,
-                    _ => AimMirror::Rear,
+        }
+        DriverVisor if confirm || dir != 0 => {
+            crate::mirrors::toggle_driver_visor();
+        }
+        PassengerVisor if confirm || dir != 0 => {
+            crate::mirrors::toggle_passenger_visor();
+        }
+        VisorAngle if dir != 0 => {
+            crate::mirrors::update_current(|m| {
+                let max = crate::mirrors::MAX_VISOR_ANGLE_DEG;
+                m.visor_angle_deg = (m.visor_angle_deg + dir as f32 * 5.0).clamp(-max, max);
+            });
+        }
+        ResetMirrors if confirm => crate::mirrors::reset_current(),
+
+        // ---- SHIFTING ----
+        GatedShifting => {
+            config::update_live(|c| c.manual_enabled = !c.manual_enabled, false);
+            cfg_dirty = true;
+        }
+        ActiveShiftMode => {
+            manual_gearbox::set_manual(!manual_gearbox::is_manual());
+        }
+        StartInManual => {
+            config::update_live(|c| c.manual_start_on = !c.manual_start_on, false);
+            cfg_dirty = true;
+        }
+        ShiftInputMode => {
+            config::update_live(
+                |c| {
+                    c.manual_input = match (c.manual_input, step_dir >= 0) {
+                        (InputMode::Auto, true) | (InputMode::Keyboard, false) => {
+                            InputMode::Gamepad
+                        }
+                        (InputMode::Gamepad, true) | (InputMode::Auto, false) => {
+                            InputMode::Keyboard
+                        }
+                        (InputMode::Keyboard, true) | (InputMode::Gamepad, false) => {
+                            InputMode::Auto
+                        }
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        BrakeToReverse => {
+            config::update_live(
+                |c| c.manual_brake_reverses = !c.manual_brake_reverses,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        IdleCreep => {
+            config::update_live(|c| c.manual_idle_creep = !c.manual_idle_creep, false);
+            cfg_dirty = true;
+        }
+        CreepStrength if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.manual_creep_strength =
+                        ((c.manual_creep_strength + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                    c.manual_creep_strength = c.manual_creep_strength.clamp(0.2, 2.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        UpshiftThrottleCut => {
+            config::update_live(
+                |c| c.manual_shift_throttle_cut = !c.manual_shift_throttle_cut,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ThrottleCutTime if dir != 0 => {
+            config::update_live(
+                |c| {
+                    let next = (c.manual_shift_throttle_cut_ms as i32 + dir * 10).clamp(20, 500);
+                    c.manual_shift_throttle_cut_ms = next as u32;
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ArmedAutoClutch => {
+            config::update_live(
+                |c| c.manual_auto_clutch_when_armed = !c.manual_auto_clutch_when_armed,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        OverRevGuard if dir != 0 || confirm => {
+            config::update_live(
+                |c| {
+                    if c.manual_over_rev_limit <= 0.0 {
+                        c.manual_over_rev_limit = if step_dir > 0 { 1.0 } else { 2.0 };
+                    } else {
+                        let next = ((c.manual_over_rev_limit + step_dir as f32 * 0.05) * 20.0)
+                            .round()
+                            / 20.0;
+                        if !(1.0..=2.0).contains(&next) {
+                            c.manual_over_rev_limit = 0.0;
+                        } else {
+                            c.manual_over_rev_limit = next;
+                        }
+                    }
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        EngineWear => {
+            config::update_live(|c| c.manual_engine_damage = !c.manual_engine_damage, false);
+            cfg_dirty = true;
+        }
+        EngineWearScale if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.manual_engine_damage_scale =
+                        ((c.manual_engine_damage_scale + dir as f32 * 0.1) * 10.0).round() / 10.0;
+                    c.manual_engine_damage_scale = c.manual_engine_damage_scale.clamp(0.1, 5.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        EngineStall => {
+            config::update_live(|c| c.manual_stall_engine = !c.manual_stall_engine, false);
+            cfg_dirty = true;
+        }
+
+        // ---- HUD ----
+        SpeedoLayout => {
+            config::update_live(
+                |c| {
+                    c.speedometer_layout = if step_dir >= 0 {
+                        c.speedometer_layout.next_cycle()
+                    } else {
+                        c.speedometer_layout.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoUnits => {
+            config::update_live(
+                |c| {
+                    c.speedometer = if step_dir >= 0 {
+                        c.speedometer.next_cycle()
+                    } else {
+                        c.speedometer.prev_cycle()
+                    };
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoScale if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.speedometer_scale =
+                        ((c.speedometer_scale + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                    c.speedometer_scale = c.speedometer_scale.clamp(0.5, 2.5);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoOpacity if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.speedometer_opacity =
+                        ((c.speedometer_opacity + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                    c.speedometer_opacity = c.speedometer_opacity.clamp(0.1, 1.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoX if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.speedometer_x = (c.speedometer_x + dir as f32).round().clamp(0.0, 100.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoY if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.speedometer_y = (c.speedometer_y + dir as f32).round().clamp(0.0, 100.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoDemo => {
+            config::update_live(|c| c.speedometer_demo = !c.speedometer_demo, false);
+            cfg_dirty = true;
+        }
+        Odometer => {
+            config::update_live(|c| c.speedometer_odometer = !c.speedometer_odometer, false);
+            cfg_dirty = true;
+        }
+        OdometerCounts => {
+            config::update_live(
+                |c| {
+                    c.speedometer_odometer_per_vehicle = !c.speedometer_odometer_per_vehicle;
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        OdometerRealism if config::snapshot().speedometer_odometer_per_vehicle => {
+            config::update_live(
+                |c| c.speedometer_odometer_realism = !c.speedometer_odometer_realism,
+                false,
+            );
+            cfg_dirty = true;
+        }
+        MinimapZoomDriving if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.minimap_zoom_driving =
+                        ((c.minimap_zoom_driving + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                    c.minimap_zoom_driving = c
+                        .minimap_zoom_driving
+                        .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        MinimapZoomOnFoot if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.minimap_zoom_on_foot =
+                        ((c.minimap_zoom_on_foot + dir as f32 * 0.05) * 20.0).round() / 20.0;
+                    c.minimap_zoom_on_foot = c
+                        .minimap_zoom_on_foot
+                        .clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        HdrPaperWhite if dir != 0 => {
+            config::update_live(
+                |c| {
+                    c.hdr_paper_white_nits =
+                        (c.hdr_paper_white_nits + dir as f32 * 10.0).clamp(80.0, 1000.0);
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ResetHud if confirm => {
+            let def = Config::default();
+            config::update_live(
+                |c| {
+                    c.speedometer = def.speedometer;
+                    c.speedometer_layout = def.speedometer_layout;
+                    c.speedometer_scale = def.speedometer_scale;
+                    c.speedometer_opacity = def.speedometer_opacity;
+                    c.speedometer_x = def.speedometer_x;
+                    c.speedometer_y = def.speedometer_y;
+                    c.speedometer_demo = def.speedometer_demo;
+                    c.speedometer_odometer = def.speedometer_odometer;
+                    c.speedometer_odometer_per_vehicle = def.speedometer_odometer_per_vehicle;
+                    c.speedometer_odometer_realism = def.speedometer_odometer_realism;
+                    c.hdr_paper_white_nits = def.hdr_paper_white_nits;
+                    c.minimap_zoom_driving = def.minimap_zoom_driving;
+                    c.minimap_zoom_on_foot = def.minimap_zoom_on_foot;
+                },
+                true,
+            );
+        }
+
+        // ---- COLORS ----
+        ColorZone(zone) => {
+            if confirm {
+                st.rgb_open = if st.rgb_open == Some(zone) {
+                    None
+                } else {
+                    Some(zone)
                 };
-                if let Some(live) = crate::mirrors::live_status()
-                    && live.bones[target.bone_kind() as usize] == crate::mirrors::BoneStatus::Active
-                {
-                    st.begin_aim(AimTarget::Mirror(target), now);
-                }
-            }
-            6 if confirm => {
-                crate::mirrors::reset_current();
-            }
-            _ => {}
-        },
-
-        Tab::Controls => match BindTarget::ALL.get(st.selected) {
-            Some(&target) if confirm && (dir == 0 || !target.is_pad()) => st.begin_bind(target),
-            Some(&target) if dir != 0 && target.is_pad() => {
-                config::update_live(|c| target.cycle(c, dir), false);
-                cfg_dirty = true;
-            }
-            None if confirm => {
-                let def = Config::default();
+                st.ensure_selected_visible();
+            } else if dir != 0 {
                 config::update_live(
                     |c| {
-                        for target in BindTarget::ALL {
-                            target.set(c, target.get(&def));
-                        }
+                        let cur = zone.get(&c.dial_colors);
+                        let next = cycle_preset(cur, dir);
+                        zone.set(&mut c.dial_colors, next);
                     },
-                    true,
+                    false,
                 );
+                cfg_dirty = true;
             }
-            _ => {}
-        },
+        }
+        ColorRgb(zone, ch) if dir != 0 => {
+            config::update_live(
+                |c| {
+                    let mut rgb = zone
+                        .get(&c.dial_colors)
+                        .unwrap_or_else(|| zone.fallback_rgb());
+                    let v = (i32::from(rgb[ch as usize]) + dir * 5).clamp(0, 255) as u8;
+                    rgb[ch as usize] = v;
+                    zone.set(&mut c.dial_colors, Some(rgb));
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        ResetColors if confirm => {
+            st.rgb_open = None;
+            config::update_live(|c| c.dial_colors = DialColors::default(), true);
+            st.ensure_selected_visible();
+        }
+
+        // ---- CONTROLS ----
+        Bind(target) if confirm && (dir == 0 || !target.is_pad()) => st.begin_bind(target),
+        Bind(target) if dir != 0 && target.is_pad() => {
+            config::update_live(|c| target.cycle(c, dir), false);
+            cfg_dirty = true;
+        }
+        ResetControls if confirm => {
+            let def = Config::default();
+            config::update_live(
+                |c| {
+                    for target in BindTarget::ALL {
+                        target.set(c, target.get(&def));
+                    }
+                },
+                true,
+            );
+        }
+        _ => {}
     }
 
     if cfg_dirty {
@@ -2478,10 +2792,43 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
     }
 }
 
-// ---- Rendering & Mouse Hit-Testing -------------------------------------------
+// ---- Scaling, Measurement & Rendering Helpers --------------------------------
 
 fn in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
     px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+/// Resolution scale factor (`1.0` at 1080p, `1.333` at 1440p, `2.0` at 4K, up to `3.0` at 5K+).
+/// Driven by viewport height on 16:9 / ultrawide, and gently constrained by width on narrow or
+/// 4:3 viewports so panels never clip horizontally.
+fn ui_scale(ov: &Overlay) -> f32 {
+    let s_h = ov.height / 1080.0;
+    let s_w = ov.width / 1920.0;
+    s_h.min(s_w * 1.15).clamp(0.60, 3.0)
+}
+
+/// Calibrates the `scale` parameter passed to `ov.text` against the active host's actual rendered
+/// glyph height for `scale = 1.0`.
+///
+/// PengVIn's canvas pre-scales its font atlas with output height (`12 px` at 1080p, `17 px` at
+/// 1440p, `26 px` at 4K), whereas Windows `raster.rs` uses fixed pixel size (`16.1 px`) at every
+/// resolution. Measuring `"Hg"` at `1.0` eliminates 4K double-scaling on PengVIn (hitting its
+/// pixel-perfect 1:1 native atlas at both 1440p and 4K) while keeping Windows proportions identical.
+pub(crate) fn text_unit_scale(ov: &Overlay, ui_s: f32) -> f32 {
+    let (_, probe_h) = measure_text(ov, "Hg", 1.0);
+    let target_unit_px = 13.0 * ui_s;
+    if probe_h.is_finite() && probe_h > 1.0 {
+        (target_unit_px / probe_h).clamp(0.25, 4.0)
+    } else {
+        ui_s
+    }
+}
+
+fn measure_text(ov: &Overlay, text: &str, scale: f32) -> (f32, f32) {
+    let mut w = 0.0f32;
+    let mut h = 0.0f32;
+    unsafe { (ov.measure)(ov.ctx, Utf8::new(text), scale, &mut w, &mut h) };
+    (w, h)
 }
 
 fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4], align: i32) {
@@ -2501,6 +2848,40 @@ fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4
     }
 }
 
+/// Draws `text` vertically centered inside `[box_y, box_y + box_h]` and shrinks `scale` cleanly
+/// if the measured width exceeds `max_w`, preventing any text overflow at any resolution.
+#[allow(clippy::too_many_arguments)]
+fn draw_text_fitted(
+    ov: &Overlay,
+    x: f32,
+    box_y: f32,
+    box_h: f32,
+    max_w: f32,
+    text: &str,
+    scale: f32,
+    rgba: [f32; 4],
+    align: i32,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let (tw, mut th) = measure_text(ov, text, scale);
+    let fit_scale = if max_w > 2.0 && tw > max_w {
+        let shrunk = (scale * (max_w / tw)).max(0.25);
+        let (_, new_h) = measure_text(ov, text, shrunk);
+        th = new_h;
+        shrunk
+    } else {
+        scale
+    };
+    let ty = if th > 0.5 && box_h > th {
+        box_y + (box_h - th) * 0.5
+    } else {
+        box_y
+    };
+    draw_text(ov, x, ty, text, fit_scale, rgba, align);
+}
+
 fn draw_rect(ov: &Overlay, x: f32, y: f32, w: f32, h: f32, rgba: [f32; 4], r: f32) {
     unsafe { (ov.rect)(ov.ctx, x, y, w, h, rgba[0], rgba[1], rgba[2], rgba[3], r) };
 }
@@ -2510,12 +2891,122 @@ fn draw_outline(ov: &Overlay, x: f32, y: f32, w: f32, h: f32, rgba: [f32; 4], r:
     unsafe { (ov.outline)(ov.ctx, x, y, w, h, rgba[0], rgba[1], rgba[2], rgba[3], r, t) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueTone {
+    Normal,
+    On,
+    Off,
+    Action,
+    Accent,
+    Muted,
+}
+
+impl ValueTone {
+    fn color(self, selected: bool) -> [f32; 4] {
+        match self {
+            Self::On => [0.38, 0.90, 0.56, 1.0],
+            Self::Off => {
+                if selected {
+                    [0.74, 0.80, 0.88, 0.96]
+                } else {
+                    [0.54, 0.61, 0.72, 0.92]
+                }
+            }
+            Self::Action => [0.46, 0.86, 1.0, 0.98],
+            Self::Accent => [1.0, 0.80, 0.36, 1.0],
+            Self::Muted => [0.48, 0.54, 0.64, 0.84],
+            Self::Normal => {
+                if selected {
+                    [1.0, 0.96, 0.82, 1.0]
+                } else {
+                    [0.92, 0.96, 1.0, 0.97]
+                }
+            }
+        }
+    }
+}
+
+fn dim_rgba(mut c: [f32; 4], dimmed: bool) -> [f32; 4] {
+    if dimmed {
+        c[3] *= 0.52;
+    }
+    c
+}
+
 struct RowRender {
+    is_header: bool,
     label: String,
     value: String,
+    tone: ValueTone,
     swatch: Option<[u8; 3]>,
     bar: Option<(f32, [f32; 4])>,
     highlight: bool,
+    dimmed: bool,
+}
+
+impl RowRender {
+    fn header(title: &str) -> Self {
+        Self {
+            is_header: true,
+            label: title.to_owned(),
+            value: String::new(),
+            tone: ValueTone::Normal,
+            swatch: None,
+            bar: None,
+            highlight: false,
+            dimmed: false,
+        }
+    }
+
+    fn toggle(label: impl Into<String>, on: bool, dimmed: bool) -> Self {
+        Self {
+            is_header: false,
+            label: label.into(),
+            value: fmt_on_off(on),
+            tone: if on { ValueTone::On } else { ValueTone::Off },
+            swatch: None,
+            bar: None,
+            highlight: false,
+            dimmed,
+        }
+    }
+
+    fn slider(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        frac: f32,
+        col: [f32; 4],
+        dimmed: bool,
+    ) -> Self {
+        Self {
+            is_header: false,
+            label: label.into(),
+            value: value.into(),
+            tone: ValueTone::Normal,
+            swatch: None,
+            bar: Some((frac, col)),
+            highlight: false,
+            dimmed,
+        }
+    }
+
+    fn item(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        tone: ValueTone,
+        dimmed: bool,
+    ) -> Self {
+        Self {
+            is_header: false,
+            label: label.into(),
+            value: value.into(),
+            tone,
+            swatch: None,
+            bar: None,
+            highlight: false,
+            dimmed,
+        }
+    }
 }
 
 fn fmt_on_off(b: bool) -> String {
@@ -2539,22 +3030,29 @@ fn fuel_row(in_vehicle: bool) -> RowRender {
     let tank = crate::fuel::current();
     let filled = crate::fuel::filled_recently();
     let electric = tank.is_some_and(|t| t.electric);
+    let (val, tone) = match tank {
+        Some(_) if filled && electric => ("CHARGED!".into(), ValueTone::Accent),
+        Some(_) if filled => ("FILLED!".into(), ValueTone::Accent),
+        Some(t) => (
+            format!("{:.0}% [Click / Enter]", t.level * 100.0),
+            ValueTone::Action,
+        ),
+        None if in_vehicle => ("No Tank".into(), ValueTone::Muted),
+        None => ("(Enter Vehicle)".into(), ValueTone::Muted),
+    };
     RowRender {
+        is_header: false,
         label: if electric {
             "Charge Battery".into()
         } else {
             "Fill Fuel".into()
         },
-        value: match tank {
-            Some(_) if filled && electric => "CHARGED!".into(),
-            Some(_) if filled => "FILLED!".into(),
-            Some(t) => format!("{:.0}% [Click / Enter]", t.level * 100.0),
-            None if in_vehicle => "No Tank".into(),
-            None => "(Enter Vehicle)".into(),
-        },
+        value: val,
+        tone,
         swatch: None,
         bar: None,
         highlight: tank.is_some(),
+        dimmed: tank.is_none(),
     }
 }
 
@@ -2564,140 +3062,606 @@ fn build_rows(
     dc: &DriveCamConfig,
     cur_seat: Option<(VehicleClass, u32)>,
 ) -> Vec<RowRender> {
-    let mut rows = Vec::new();
-    match st.tab {
-        Tab::Hud => {
-            rows.push(RowRender {
-                label: "Layout".into(),
-                value: format!("< {} >", cfg.speedometer_layout.display_name()),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Units".into(),
-                value: format!("< {} >", cfg.speedometer.as_ini().to_ascii_uppercase()),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Scale".into(),
-                value: format!("{:.2}x", cfg.speedometer_scale),
-                swatch: None,
-                bar: Some(((cfg.speedometer_scale - 0.5) / 2.0, [0.25, 0.78, 1.0, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Opacity".into(),
-                value: format!("{}%", (cfg.speedometer_opacity * 100.0).round() as u32),
-                swatch: None,
-                bar: Some((
-                    (cfg.speedometer_opacity - 0.1) / 0.9,
-                    [0.25, 0.78, 1.0, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Position X".into(),
-                value: format!("{:.0}%", cfg.speedometer_x),
-                swatch: None,
-                bar: Some((cfg.speedometer_x / 100.0, [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Position Y".into(),
-                value: format!("{:.0}%", cfg.speedometer_y),
-                swatch: None,
-                bar: Some((cfg.speedometer_y / 100.0, [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Demo Preview on Foot".into(),
-                value: fmt_on_off(cfg.speedometer_demo),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Odometer".into(),
-                value: fmt_on_off(cfg.speedometer_odometer),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Odometer Counts".into(),
-                value: if cfg.speedometer_odometer_per_vehicle {
-                    "< PER VEHICLE >".into()
+    use ItemId::*;
+    let entries = st.entries();
+    let mut rows = Vec::with_capacity(entries.len());
+
+    let fov_bar = |v: f32| {
+        if v <= 0.0 {
+            0.0
+        } else {
+            ((v - 60.0) / 70.0).clamp(0.0, 1.0)
+        }
+    };
+    let live_mirrors = if st.tab == Tab::Mirrors {
+        crate::mirrors::live_status()
+    } else {
+        None
+    };
+
+    for entry in entries {
+        let RowKind::Item(id) = entry else {
+            if let RowKind::Header(title) = entry {
+                rows.push(RowRender::header(title));
+            }
+            continue;
+        };
+
+        let row = match id {
+            // ---- CAMERA ----
+            FirstPerson => RowRender::toggle("First Person (4th View)", cfg.first_person, false),
+            FirstPersonDrivingOnly => RowRender::toggle(
+                "First Person Driving Only",
+                cfg.first_person_driving_only,
+                false,
+            ),
+            VehicleEntryForward => RowRender::toggle(
+                "Vehicle Entry Forward Fix",
+                cfg.vehicle_entry_forward,
+                false,
+            ),
+            PhoneFocus => RowRender::toggle("Phone Focus Fix", cfg.phone_focus, false),
+            BaseExposure => RowRender::slider(
+                "Base Exposure (EV)",
+                format!("{:+.1} EV", cfg.fp_vehicle_exposure_ev),
+                (cfg.fp_vehicle_exposure_ev + 4.0) / 6.0,
+                [1.0, 0.80, 0.35, 0.95],
+                false,
+            ),
+            SpeedExposure => RowRender::slider(
+                "Speed Exposure (EV)",
+                format!("{:+.1} EV", cfg.fp_vehicle_speed_exposure_ev),
+                (cfg.fp_vehicle_speed_exposure_ev + 4.0) / 6.0,
+                [1.0, 0.80, 0.35, 0.95],
+                false,
+            ),
+            DriveCamEnabled => RowRender::toggle("DriveCam Enabled", cfg.drivecam_enabled, false),
+            DriveCamActive => {
+                RowRender::toggle("DriveCam Motion", dc.drivecam_active, !cfg.drivecam_enabled)
+            }
+            CameraMotion => RowRender::slider(
+                "Camera Motion",
+                format!("{:.0}%", dc.motion_scale * 100.0),
+                dc.motion_scale,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.drivecam_enabled && dc.drivecam_active),
+            ),
+            VerticalLook => RowRender::toggle(
+                "Look Over Crests & Dips",
+                dc.vertical_look_enabled,
+                !(cfg.drivecam_enabled && dc.drivecam_active),
+            ),
+            ShiftJolt => RowRender::toggle(
+                "Shift Head Jolt",
+                dc.shift_jolt_enabled,
+                !(cfg.drivecam_enabled && dc.drivecam_active),
+            ),
+            ShiftJoltScale => RowRender::slider(
+                "Shift Jolt Scale",
+                format!("{:.1}x", dc.shift_jolt_scale),
+                dc.shift_jolt_scale / 3.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.drivecam_enabled && dc.drivecam_active && dc.shift_jolt_enabled),
+            ),
+            SpeedFovBoost => RowRender::toggle(
+                "Speed FOV Boost",
+                dc.speed_fov_enabled,
+                !(cfg.drivecam_enabled && dc.drivecam_active),
+            ),
+            SpeedFovMax => RowRender::slider(
+                "Speed FOV Max",
+                format!("{:.1} deg", dc.speed_fov_deg),
+                dc.speed_fov_deg / 15.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.drivecam_enabled && dc.drivecam_active && dc.speed_fov_enabled),
+            ),
+            BrakeFovScale => RowRender::slider(
+                "Brake FOV Scale",
+                format!("{:.1}x", dc.brake_fov_scale),
+                dc.brake_fov_scale / 2.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.drivecam_enabled && dc.drivecam_active),
+            ),
+            FovEnabled => RowRender::toggle("Gameplay FOV Override", cfg.fov_enabled, false),
+            FovLodFix => RowRender::toggle("Distant LOD Fix (High FOV)", cfg.fov_lod_fix, false),
+            Fov3pFoot => RowRender::slider(
+                "3P Foot FOV",
+                fmt_fov(cfg.third_person_foot),
+                fov_bar(cfg.third_person_foot),
+                [0.45, 0.85, 0.55, 0.95],
+                !cfg.fov_enabled,
+            ),
+            Fov3pVehicle => RowRender::slider(
+                "3P Vehicle FOV",
+                fmt_fov(cfg.third_person_vehicle),
+                fov_bar(cfg.third_person_vehicle),
+                [0.45, 0.85, 0.55, 0.95],
+                !cfg.fov_enabled,
+            ),
+            Fov1pFoot => RowRender::slider(
+                "1P Foot FOV",
+                fmt_fov(cfg.first_person_foot),
+                fov_bar(cfg.first_person_foot),
+                [0.45, 0.85, 0.55, 0.95],
+                !cfg.fov_enabled,
+            ),
+            Fov1pVehicle => RowRender::slider(
+                "1P Vehicle FOV",
+                fmt_fov(cfg.first_person_vehicle),
+                fov_bar(cfg.first_person_vehicle),
+                [0.45, 0.85, 0.55, 0.95],
+                !cfg.fov_enabled,
+            ),
+
+            // ---- VEHICLE ----
+            RepairVehicle => {
+                let repaired = crate::fov::repaired_recently();
+                let (val, tone) = if repaired {
+                    ("REPAIRED!", ValueTone::Accent)
+                } else if cur_seat.is_some() {
+                    ("[Click / Enter]", ValueTone::Action)
                 } else {
-                    "< ALL VEHICLES >".into()
-                },
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Realistic Mileage".into(),
-                value: if cfg.speedometer_odometer_per_vehicle {
-                    fmt_on_off(cfg.speedometer_odometer_realism)
+                    ("(Enter Vehicle)", ValueTone::Muted)
+                };
+                RowRender {
+                    highlight: repaired || cur_seat.is_some(),
+                    ..RowRender::item("Repair Current Vehicle", val, tone, cur_seat.is_none())
+                }
+            }
+            FillFuel => fuel_row(cur_seat.is_some()),
+            HazardLights => {
+                let state = crate::mirrors::hazards_on();
+                let (val, tone) = match state {
+                    Some(true) => ("ON", ValueTone::On),
+                    Some(false) => ("OFF", ValueTone::Off),
+                    None if cur_seat.is_some() => ("Not available", ValueTone::Muted),
+                    None => ("(Enter Vehicle)", ValueTone::Muted),
+                };
+                RowRender {
+                    highlight: state == Some(true),
+                    ..RowRender::item("Hazard Lights", val, tone, state.is_none())
+                }
+            }
+            AllWindows => {
+                let state = crate::mirrors::windows_down();
+                let (val, tone) = match state {
+                    Some(true) => ("DOWN", ValueTone::On),
+                    Some(false) => ("UP", ValueTone::Off),
+                    None if cur_seat.is_some() => ("Not available", ValueTone::Muted),
+                    None => ("(Enter Vehicle)", ValueTone::Muted),
+                };
+                RowRender {
+                    highlight: state == Some(true),
+                    ..RowRender::item("All Windows", val, tone, state.is_none())
+                }
+            }
+            AdjustVehicleCamera => {
+                let eye = cur_seat
+                    .filter(|&(_, hash)| hash != 0)
+                    .map(|(cls, hash)| drivecam::vehicle_eye(cls, hash));
+                let saved =
+                    cur_seat.is_some_and(|(_, h)| drivecam::vehicle_eye_override(h).is_some());
+                let (val, tone) = eye.map_or_else(
+                    || ("(Enter Vehicle)".into(), ValueTone::Muted),
+                    |e| {
+                        let cm = |v: f32| v * 100.0;
+                        (
+                            format!(
+                                "S:{:+.0} U:{:+.0} F:{:+.0} [Aim]",
+                                cm(e.side),
+                                cm(e.up),
+                                cm(e.fwd)
+                            ),
+                            ValueTone::Action,
+                        )
+                    },
+                );
+                RowRender {
+                    highlight: saved,
+                    ..RowRender::item("Adjust This Vehicle's Camera", val, tone, eye.is_none())
+                }
+            }
+            CameraPositionSource => {
+                let has_veh = cur_seat.is_some_and(|(_, hash)| hash != 0);
+                let saved =
+                    cur_seat.is_some_and(|(_, h)| drivecam::vehicle_eye_override(h).is_some());
+                let (val, tone) = if !has_veh {
+                    ("(Enter Vehicle)", ValueTone::Muted)
+                } else if saved {
+                    ("< This Vehicle >", ValueTone::Normal)
                 } else {
-                    "Per vehicle only".into()
+                    ("< Class >", ValueTone::Normal)
+                };
+                RowRender::item("Camera Position From", val, tone, !has_veh)
+            }
+            SeatClassSelect => {
+                let grp = st.effective_seat_group(cur_seat);
+                let cur_matches =
+                    cur_seat.is_some_and(|(cls, _)| SeatGroup::from_vehicle_class(cls) == grp);
+                let tag = if cur_matches { " *" } else { "" };
+                RowRender {
+                    highlight: cur_matches,
+                    ..RowRender::item(
+                        "Class Defaults For",
+                        format!("< {}{tag} >", grp.label()),
+                        ValueTone::Normal,
+                        false,
+                    )
+                }
+            }
+            SeatClassHeight | SeatClassForward => {
+                let grp = st.effective_seat_group(cur_seat);
+                let (up, fwd) = grp.get(dc);
+                let cur_matches =
+                    cur_seat.is_some_and(|(cls, _)| SeatGroup::from_vehicle_class(cls) == grp);
+                let (lbl, val) = if id == SeatClassHeight {
+                    (format!("{} Seat Height", grp.label()), up)
+                } else {
+                    (format!("{} Seat Forward", grp.label()), fwd)
+                };
+                RowRender {
+                    highlight: cur_matches,
+                    ..RowRender::slider(
+                        lbl,
+                        fmt_m(val),
+                        (val + 0.25) / 0.50,
+                        [0.35, 0.85, 0.98, 0.95],
+                        false,
+                    )
+                }
+            }
+            ResetAllSeats => RowRender::item(
+                "Reset All Seat Offsets",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
+            TrafficDensity => RowRender::slider(
+                "Traffic Density",
+                format!("{:.1}x", cfg.traffic_density),
+                cfg.traffic_density / 3.0,
+                [0.35, 0.85, 0.55, 0.95],
+                false,
+            ),
+            ParkedDensity => RowRender::slider(
+                "Parked Vehicle Density",
+                format!("{:.1}x", cfg.parked_density),
+                cfg.parked_density / 3.0,
+                [0.35, 0.85, 0.55, 0.95],
+                false,
+            ),
+
+            // ---- MIRRORS ----
+            AimMirrorLeft | AimMirrorRight | AimMirrorRear => {
+                use crate::mirrors::BoneStatus;
+                let (lbl, target) = match id {
+                    AimMirrorLeft => ("Adjust Left Mirror", AimMirror::Left),
+                    AimMirrorRight => ("Adjust Right Mirror", AimMirror::Right),
+                    _ => ("Adjust Rearview Mirror", AimMirror::Rear),
+                };
+                let kind = target.bone_kind();
+                let status = live_mirrors.map(|l| l.bones[kind as usize]);
+                let tag = match status {
+                    Some(BoneStatus::Static) => " [STATIC]",
+                    Some(BoneStatus::Missing) => " [N/A]",
+                    _ => "",
+                };
+                let adj = live_mirrors.map(|l| l.adjust).unwrap_or_default();
+                let active = status == Some(BoneStatus::Active);
+                let (yaw, pitch) = target.angles(adj);
+                let (val, tone) = if active {
+                    (
+                        format!("Y:{yaw:+.0} P:{pitch:+.0} [Aim]"),
+                        ValueTone::Action,
+                    )
+                } else if live_mirrors.is_some() {
+                    (tag.trim().to_owned(), ValueTone::Muted)
+                } else {
+                    ("(Enter Vehicle)".into(), ValueTone::Muted)
+                };
+                RowRender {
+                    highlight: active && (yaw.abs() > 1e-2 || pitch.abs() > 1e-2),
+                    ..RowRender::item(format!("{lbl}{tag}"), val, tone, !active)
+                }
+            }
+            DriverVisor | PassengerVisor => {
+                use crate::mirrors::{BoneKind, BoneStatus, SeatRole};
+                let is_drv = id == DriverVisor;
+                let kind = if is_drv {
+                    BoneKind::VisorL
+                } else {
+                    BoneKind::VisorR
+                };
+                let status = live_mirrors.map(|l| l.bones[kind as usize]);
+                let down = live_mirrors.is_some_and(|l| {
+                    if is_drv {
+                        l.visor_l_down
+                    } else {
+                        l.visor_r_down
+                    }
+                });
+                let seat_star = match (is_drv, live_mirrors.map(|l| l.seat_role)) {
+                    (true, Some(SeatRole::Driver)) | (false, Some(SeatRole::FrontPassenger)) => {
+                        " *"
+                    }
+                    _ => "",
+                };
+                let tag = match status {
+                    Some(BoneStatus::Static) => " [STATIC]",
+                    Some(BoneStatus::Missing) => " [N/A]",
+                    _ => "",
+                };
+                let (val, tone) = match status {
+                    Some(BoneStatus::Active) if down => ("< DOWN >", ValueTone::On),
+                    Some(BoneStatus::Active) => ("< UP >", ValueTone::Off),
+                    Some(BoneStatus::Static) => ("STATIC", ValueTone::Muted),
+                    Some(BoneStatus::Missing) => ("N/A", ValueTone::Muted),
+                    None => ("(Enter Vehicle)", ValueTone::Muted),
+                };
+                let base_lbl = if is_drv {
+                    "Driver Sunvisor"
+                } else {
+                    "Passenger Sunvisor"
+                };
+                RowRender {
+                    highlight: down || !seat_star.is_empty(),
+                    ..RowRender::item(
+                        format!("{base_lbl}{seat_star}{tag}"),
+                        val,
+                        tone,
+                        status != Some(BoneStatus::Active),
+                    )
+                }
+            }
+            VisorAngle => {
+                let adj = live_mirrors.map(|l| l.adjust).unwrap_or_default();
+                if live_mirrors.is_some() {
+                    RowRender::slider(
+                        "Sunvisor Flip Angle",
+                        format!("{:+.0} deg", adj.visor_angle_deg),
+                        (adj.visor_angle_deg + crate::mirrors::MAX_VISOR_ANGLE_DEG)
+                            / (2.0 * crate::mirrors::MAX_VISOR_ANGLE_DEG),
+                        [1.0, 0.78, 0.28, 0.98],
+                        false,
+                    )
+                } else {
+                    RowRender::item(
+                        "Sunvisor Flip Angle",
+                        "(Enter Vehicle)",
+                        ValueTone::Muted,
+                        true,
+                    )
+                }
+            }
+            ResetMirrors => {
+                let lbl = if let Some(l) = live_mirrors {
+                    format!("Reset Mirrors (0x{:08X})", l.model_hash)
+                } else {
+                    "Reset Mirrors & Visors".into()
+                };
+                let has_changes =
+                    live_mirrors.is_some_and(|l| l.has_saved || l.visor_l_down || l.visor_r_down);
+                RowRender::item(
+                    lbl,
+                    if has_changes {
+                        "[Click / Enter]"
+                    } else {
+                        "Default"
+                    },
+                    if has_changes {
+                        ValueTone::Action
+                    } else {
+                        ValueTone::Muted
+                    },
+                    !has_changes,
+                )
+            }
+
+            // ---- SHIFTING ----
+            GatedShifting => RowRender::toggle("Gated Shifting", cfg.manual_enabled, false),
+            ActiveShiftMode => {
+                let man = manual_gearbox::is_manual();
+                RowRender {
+                    highlight: man,
+                    ..RowRender::item(
+                        "Active Mode",
+                        if man { "MANUAL" } else { "AUTO" },
+                        if man {
+                            ValueTone::Accent
+                        } else {
+                            ValueTone::Off
+                        },
+                        !cfg.manual_enabled,
+                    )
+                }
+            }
+            StartInManual => {
+                RowRender::toggle("Start in Manual", cfg.manual_start_on, !cfg.manual_enabled)
+            }
+            ShiftInputMode => RowRender::item(
+                "Input Mode",
+                format!("< {} >", cfg.manual_input.as_ini().to_ascii_uppercase()),
+                ValueTone::Normal,
+                !cfg.manual_enabled,
+            ),
+            BrakeToReverse => {
+                RowRender::toggle("Hold Brake to Reverse", cfg.manual_brake_reverses, false)
+            }
+            IdleCreep => RowRender::toggle(
+                "Idle Creep (1st/2nd/R)",
+                cfg.manual_idle_creep,
+                !cfg.manual_enabled,
+            ),
+            CreepStrength => RowRender::slider(
+                "Creep Strength",
+                format!("{:.2}x", cfg.manual_creep_strength),
+                (cfg.manual_creep_strength - 0.2) / 1.8,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.manual_enabled && cfg.manual_idle_creep),
+            ),
+            UpshiftThrottleCut => RowRender::toggle(
+                "Upshift Throttle Cut",
+                cfg.manual_shift_throttle_cut,
+                !cfg.manual_enabled,
+            ),
+            ThrottleCutTime => RowRender::slider(
+                "Throttle Cut Time",
+                format!("{} ms", cfg.manual_shift_throttle_cut_ms),
+                (cfg.manual_shift_throttle_cut_ms.saturating_sub(20)) as f32 / 480.0,
+                [0.25, 0.78, 1.0, 0.95],
+                !(cfg.manual_enabled && cfg.manual_shift_throttle_cut),
+            ),
+            ArmedAutoClutch => RowRender::toggle(
+                "Armed Auto-Clutch (LB)",
+                cfg.manual_auto_clutch_when_armed,
+                !cfg.manual_enabled,
+            ),
+            OverRevGuard => RowRender::slider(
+                "Over-Rev Guard",
+                if cfg.manual_over_rev_limit <= 0.0 {
+                    "OFF (Money-Shift)".into()
+                } else {
+                    format!("{:.0}%", cfg.manual_over_rev_limit * 100.0)
                 },
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "HDR Paper White".into(),
-                value: format!("{:.0} nits", cfg.hdr_paper_white_nits),
-                swatch: None,
-                bar: Some((
-                    (cfg.hdr_paper_white_nits - 80.0) / 920.0,
-                    [1.0, 0.78, 0.32, 0.95],
-                )),
-                highlight: false,
-            });
-            let zoom_span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
-            rows.push(RowRender {
-                label: "Minimap Zoom (Driving)".into(),
-                value: if (cfg.minimap_zoom_driving - 1.0).abs() < 0.005 {
+                if cfg.manual_over_rev_limit <= 0.0 {
+                    0.0
+                } else {
+                    (cfg.manual_over_rev_limit - 1.0).clamp(0.0, 1.0)
+                },
+                [1.0, 0.65, 0.25, 0.95],
+                !cfg.manual_enabled,
+            ),
+            EngineWear => {
+                RowRender::toggle("Engine Wear", cfg.manual_engine_damage, !cfg.manual_enabled)
+            }
+            EngineWearScale => RowRender::slider(
+                "Engine Wear Scale",
+                format!("{:.1}x", cfg.manual_engine_damage_scale),
+                (cfg.manual_engine_damage_scale - 0.1) / 4.9,
+                [0.95, 0.40, 0.30, 0.95],
+                !(cfg.manual_enabled && cfg.manual_engine_damage),
+            ),
+            EngineStall => RowRender::toggle(
+                "Engine Stall (2nd+)",
+                cfg.manual_stall_engine,
+                !cfg.manual_enabled,
+            ),
+
+            // ---- HUD ----
+            SpeedoLayout => RowRender::item(
+                "Layout",
+                format!("< {} >", cfg.speedometer_layout.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            SpeedoUnits => RowRender::item(
+                "Units",
+                format!("< {} >", cfg.speedometer.as_ini().to_ascii_uppercase()),
+                ValueTone::Normal,
+                false,
+            ),
+            SpeedoScale => RowRender::slider(
+                "Scale",
+                format!("{:.2}x", cfg.speedometer_scale),
+                (cfg.speedometer_scale - 0.5) / 2.0,
+                [0.25, 0.78, 1.0, 0.95],
+                false,
+            ),
+            SpeedoOpacity => RowRender::slider(
+                "Opacity",
+                format!("{}%", (cfg.speedometer_opacity * 100.0).round() as u32),
+                (cfg.speedometer_opacity - 0.1) / 0.9,
+                [0.25, 0.78, 1.0, 0.95],
+                false,
+            ),
+            SpeedoX => RowRender::slider(
+                "Position X",
+                format!("{:.0}%", cfg.speedometer_x),
+                cfg.speedometer_x / 100.0,
+                [0.45, 0.85, 0.55, 0.95],
+                false,
+            ),
+            SpeedoY => RowRender::slider(
+                "Position Y",
+                format!("{:.0}%", cfg.speedometer_y),
+                cfg.speedometer_y / 100.0,
+                [0.45, 0.85, 0.55, 0.95],
+                false,
+            ),
+            SpeedoDemo => RowRender::toggle("Demo Preview on Foot", cfg.speedometer_demo, false),
+            Odometer => RowRender::toggle("Odometer", cfg.speedometer_odometer, false),
+            OdometerCounts => RowRender::item(
+                "Odometer Counts",
+                if cfg.speedometer_odometer_per_vehicle {
+                    "< PER VEHICLE >"
+                } else {
+                    "< ALL VEHICLES >"
+                },
+                ValueTone::Normal,
+                !cfg.speedometer_odometer,
+            ),
+            OdometerRealism => {
+                if cfg.speedometer_odometer_per_vehicle {
+                    RowRender::toggle(
+                        "Realistic Mileage",
+                        cfg.speedometer_odometer_realism,
+                        !cfg.speedometer_odometer,
+                    )
+                } else {
+                    RowRender::item(
+                        "Realistic Mileage",
+                        "Per vehicle only",
+                        ValueTone::Muted,
+                        true,
+                    )
+                }
+            }
+            MinimapZoomDriving => {
+                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+                let val = if (cfg.minimap_zoom_driving - 1.0).abs() < 0.005 {
                     "1.00x (Stock)".into()
                 } else {
                     format!("{:.2}x", cfg.minimap_zoom_driving)
-                },
-                swatch: None,
-                bar: Some((
-                    (cfg.minimap_zoom_driving - crate::minimap::ZOOM_MIN) / zoom_span,
+                };
+                RowRender::slider(
+                    "Minimap Zoom (Driving)",
+                    val,
+                    (cfg.minimap_zoom_driving - crate::minimap::ZOOM_MIN) / span,
                     [0.25, 0.78, 1.0, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Minimap Zoom (On Foot)".into(),
-                value: if (cfg.minimap_zoom_on_foot - 1.0).abs() < 0.005 {
+                    false,
+                )
+            }
+            MinimapZoomOnFoot => {
+                let span = crate::minimap::ZOOM_MAX - crate::minimap::ZOOM_MIN;
+                let val = if (cfg.minimap_zoom_on_foot - 1.0).abs() < 0.005 {
                     "1.00x (Stock)".into()
                 } else {
                     format!("{:.2}x", cfg.minimap_zoom_on_foot)
-                },
-                swatch: None,
-                bar: Some((
-                    (cfg.minimap_zoom_on_foot - crate::minimap::ZOOM_MIN) / zoom_span,
+                };
+                RowRender::slider(
+                    "Minimap Zoom (On Foot)",
+                    val,
+                    (cfg.minimap_zoom_on_foot - crate::minimap::ZOOM_MIN) / span,
                     [0.25, 0.78, 1.0, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Reset HUD Defaults".into(),
-                value: "[Click / Enter]".into(),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-        }
+                    false,
+                )
+            }
+            HdrPaperWhite => RowRender::slider(
+                "HDR Paper White",
+                format!("{:.0} nits", cfg.hdr_paper_white_nits),
+                (cfg.hdr_paper_white_nits - 80.0) / 920.0,
+                [1.0, 0.78, 0.32, 0.95],
+                false,
+            ),
+            ResetHud => RowRender::item(
+                "Reset HUD Defaults",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
 
-        Tab::Colors => {
-            for &zone in &COLOR_ZONES {
+            // ---- COLORS ----
+            ColorZone(zone) => {
                 let cur = zone.get(&cfg.dial_colors);
                 let swatch_rgb = cur.unwrap_or_else(|| zone.fallback_rgb());
                 let val = match cur {
@@ -2710,674 +3674,185 @@ fn build_rows(
                     }
                 };
                 let expanded = st.rgb_open == Some(zone);
-                rows.push(RowRender {
+                RowRender {
+                    is_header: false,
                     label: if expanded {
                         format!("v {}", zone.label())
                     } else {
                         format!("> {}", zone.label())
                     },
                     value: val,
+                    tone: ValueTone::Normal,
                     swatch: Some(swatch_rgb),
                     bar: None,
                     highlight: expanded,
-                });
-                if expanded {
-                    let [r, g, b] = swatch_rgb;
-                    rows.push(RowRender {
-                        label: "    Red".into(),
-                        value: format!("{r}"),
-                        swatch: None,
-                        bar: Some((f32::from(r) / 255.0, [0.96, 0.30, 0.28, 0.95])),
-                        highlight: false,
-                    });
-                    rows.push(RowRender {
-                        label: "    Green".into(),
-                        value: format!("{g}"),
-                        swatch: None,
-                        bar: Some((f32::from(g) / 255.0, [0.28, 0.92, 0.48, 0.95])),
-                        highlight: false,
-                    });
-                    rows.push(RowRender {
-                        label: "    Blue".into(),
-                        value: format!("{b}"),
-                        swatch: None,
-                        bar: Some((f32::from(b) / 255.0, [0.28, 0.62, 1.0, 0.95])),
-                        highlight: false,
-                    });
+                    dimmed: false,
                 }
             }
-            rows.push(RowRender {
-                label: "Reset All Colors".into(),
-                value: "[Click / Enter]".into(),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-        }
-
-        Tab::Shifting => {
-            rows.push(RowRender {
-                label: "Gated Shifting".into(),
-                value: fmt_on_off(cfg.manual_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Active Mode".into(),
-                value: if manual_gearbox::is_manual() {
-                    "MANUAL".into()
-                } else {
-                    "AUTO".into()
-                },
-                swatch: None,
-                bar: None,
-                highlight: manual_gearbox::is_manual(),
-            });
-            rows.push(RowRender {
-                label: "Start in Manual".into(),
-                value: fmt_on_off(cfg.manual_start_on),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Input Mode".into(),
-                value: format!("< {} >", cfg.manual_input.as_ini().to_ascii_uppercase()),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Idle Creep (1st/2nd/R)".into(),
-                value: fmt_on_off(cfg.manual_idle_creep),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Creep Strength".into(),
-                value: format!("{:.2}x", cfg.manual_creep_strength),
-                swatch: None,
-                bar: Some((
-                    (cfg.manual_creep_strength - 0.2) / 1.8,
-                    [0.25, 0.78, 1.0, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Upshift Throttle Cut".into(),
-                value: fmt_on_off(cfg.manual_shift_throttle_cut),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Throttle Cut Time".into(),
-                value: format!("{} ms", cfg.manual_shift_throttle_cut_ms),
-                swatch: None,
-                bar: Some((
-                    (cfg.manual_shift_throttle_cut_ms.saturating_sub(20)) as f32 / 480.0,
-                    [0.25, 0.78, 1.0, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Armed Auto-Clutch (LB)".into(),
-                value: fmt_on_off(cfg.manual_auto_clutch_when_armed),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Over-Rev Guard".into(),
-                value: if cfg.manual_over_rev_limit <= 0.0 {
-                    "OFF (Money-Shift)".into()
-                } else {
-                    format!("{:.0}%", cfg.manual_over_rev_limit * 100.0)
-                },
-                swatch: None,
-                bar: Some((
-                    if cfg.manual_over_rev_limit <= 0.0 {
-                        0.0
-                    } else {
-                        (cfg.manual_over_rev_limit - 1.0).clamp(0.0, 1.0)
-                    },
-                    [1.0, 0.65, 0.25, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Engine Wear".into(),
-                value: fmt_on_off(cfg.manual_engine_damage),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Engine Wear Scale".into(),
-                value: format!("{:.1}x", cfg.manual_engine_damage_scale),
-                swatch: None,
-                bar: Some((
-                    (cfg.manual_engine_damage_scale - 0.1) / 4.9,
-                    [0.95, 0.40, 0.30, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Engine Stall (2nd+)".into(),
-                value: fmt_on_off(cfg.manual_stall_engine),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Hold Brake to Reverse".into(),
-                value: fmt_on_off(cfg.manual_brake_reverses),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-        }
-
-        Tab::CamFov => {
-            rows.push(RowRender {
-                label: "First Person (4th View)".into(),
-                value: fmt_on_off(cfg.first_person),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "First Person Driving Only".into(),
-                value: fmt_on_off(cfg.first_person_driving_only),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Phone Focus Fix".into(),
-                value: fmt_on_off(cfg.phone_focus),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Distant LOD Fix (High FOV)".into(),
-                value: fmt_on_off(cfg.fov_lod_fix),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Vehicle Entry Forward Fix".into(),
-                value: fmt_on_off(cfg.vehicle_entry_forward),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "1P Base Exposure (EV)".into(),
-                value: format!("{:+.1} EV", cfg.fp_vehicle_exposure_ev),
-                swatch: None,
-                bar: Some((
-                    (cfg.fp_vehicle_exposure_ev + 4.0) / 6.0,
-                    [1.0, 0.80, 0.35, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Speed Exposure Value (EV)".into(),
-                value: format!("{:+.1} EV", cfg.fp_vehicle_speed_exposure_ev),
-                swatch: None,
-                bar: Some((
-                    (cfg.fp_vehicle_speed_exposure_ev + 4.0) / 6.0,
-                    [1.0, 0.80, 0.35, 0.95],
-                )),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "DriveCam Enabled".into(),
-                value: fmt_on_off(cfg.drivecam_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "DriveCam Active".into(),
-                value: fmt_on_off(dc.drivecam_active),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Camera Motion".into(),
-                value: format!("{:.0}%", dc.motion_scale * 100.0),
-                swatch: None,
-                bar: Some((dc.motion_scale, [0.25, 0.78, 1.0, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Look Over Crests & Dips".into(),
-                value: fmt_on_off(dc.vertical_look_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Shift Head Jolt".into(),
-                value: fmt_on_off(dc.shift_jolt_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Shift Jolt Scale".into(),
-                value: format!("{:.1}x", dc.shift_jolt_scale),
-                swatch: None,
-                bar: Some((dc.shift_jolt_scale / 3.0, [0.25, 0.78, 1.0, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Speed FOV Boost".into(),
-                value: fmt_on_off(dc.speed_fov_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Speed FOV Max".into(),
-                value: format!("{:.1} deg", dc.speed_fov_deg),
-                swatch: None,
-                bar: Some((dc.speed_fov_deg / 15.0, [0.25, 0.78, 1.0, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Brake FOV Scale".into(),
-                value: format!("{:.1}x", dc.brake_fov_scale),
-                swatch: None,
-                bar: Some((dc.brake_fov_scale / 2.0, [0.25, 0.78, 1.0, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Gameplay FOV Override".into(),
-                value: fmt_on_off(cfg.fov_enabled),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            let fov_bar = |v: f32| {
-                if v <= 0.0 {
-                    0.0
-                } else {
-                    ((v - 60.0) / 70.0).clamp(0.0, 1.0)
-                }
-            };
-            rows.push(RowRender {
-                label: "3P Foot FOV".into(),
-                value: fmt_fov(cfg.third_person_foot),
-                swatch: None,
-                bar: Some((fov_bar(cfg.third_person_foot), [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "3P Vehicle FOV".into(),
-                value: fmt_fov(cfg.third_person_vehicle),
-                swatch: None,
-                bar: Some((fov_bar(cfg.third_person_vehicle), [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "1P Foot FOV".into(),
-                value: fmt_fov(cfg.first_person_foot),
-                swatch: None,
-                bar: Some((fov_bar(cfg.first_person_foot), [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "1P Vehicle FOV".into(),
-                value: fmt_fov(cfg.first_person_vehicle),
-                swatch: None,
-                bar: Some((fov_bar(cfg.first_person_vehicle), [0.45, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-        }
-
-        Tab::Seats => {
-            let cur_class = cur_seat.map(|(c, _)| c);
-            let repaired = crate::fov::repaired_recently();
-            rows.push(RowRender {
-                label: "Repair Current Vehicle".into(),
-                value: if repaired {
-                    "REPAIRED!".into()
-                } else if cur_seat.is_some() {
-                    "[Click / Enter]".into()
-                } else {
-                    "(Enter Vehicle)".into()
-                },
-                swatch: None,
-                bar: None,
-                highlight: repaired || cur_seat.is_some(),
-            });
-            rows.push(fuel_row(cur_seat.is_some()));
-            rows.push(RowRender {
-                label: "Traffic Density".into(),
-                value: format!("{:.1}x", cfg.traffic_density),
-                swatch: None,
-                bar: Some((cfg.traffic_density / 3.0, [0.35, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            rows.push(RowRender {
-                label: "Parked Vehicle Density".into(),
-                value: format!("{:.1}x", cfg.parked_density),
-                swatch: None,
-                bar: Some((cfg.parked_density / 3.0, [0.35, 0.85, 0.55, 0.95])),
-                highlight: false,
-            });
-            let eye = cur_seat
-                .filter(|&(_, hash)| hash != 0)
-                .map(|(cls, hash)| drivecam::vehicle_eye(cls, hash));
-            let saved = cur_seat.is_some_and(|(_, h)| drivecam::vehicle_eye_override(h).is_some());
-            rows.push(RowRender {
-                label: "Adjust This Vehicle's Camera".into(),
-                value: eye.map_or_else(
-                    || "(Enter Vehicle)".into(),
-                    |e| {
-                        let cm = |v: f32| v * 100.0;
-                        format!(
-                            "S:{:+.0} U:{:+.0} F:{:+.0} [Aim]",
-                            cm(e.side),
-                            cm(e.up),
-                            cm(e.fwd)
-                        )
-                    },
-                ),
-                swatch: None,
-                bar: None,
-                highlight: saved,
-            });
-            rows.push(RowRender {
-                label: "Camera Position From".into(),
-                value: match eye {
-                    None => "(Enter Vehicle)",
-                    Some(_) if saved => "< This Vehicle >",
-                    Some(_) => "< Class >",
-                }
-                .into(),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            let is_cur = |c: VehicleClass| cur_class == Some(c);
-            let air_cur = matches!(
-                cur_class,
-                Some(VehicleClass::Plane | VehicleClass::Helicopter)
-            );
-            let seat_rows: [(&str, f32, bool); 10] = [
-                (
-                    if is_cur(VehicleClass::Car) {
-                        "Car Seat Height *"
-                    } else {
-                        "Car Seat Height"
-                    },
-                    dc.car_eye_up_m,
-                    is_cur(VehicleClass::Car),
-                ),
-                (
-                    if is_cur(VehicleClass::Car) {
-                        "Car Seat Forward *"
-                    } else {
-                        "Car Seat Forward"
-                    },
-                    dc.car_eye_fwd_m,
-                    is_cur(VehicleClass::Car),
-                ),
-                (
-                    if is_cur(VehicleClass::Motorbike) {
-                        "Bike Seat Height *"
-                    } else {
-                        "Bike Seat Height"
-                    },
-                    dc.bike_eye_up_m,
-                    is_cur(VehicleClass::Motorbike),
-                ),
-                (
-                    if is_cur(VehicleClass::Motorbike) {
-                        "Bike Seat Forward *"
-                    } else {
-                        "Bike Seat Forward"
-                    },
-                    dc.bike_eye_fwd_m,
-                    is_cur(VehicleClass::Motorbike),
-                ),
-                (
-                    if is_cur(VehicleClass::Quad) {
-                        "Quad Seat Height *"
-                    } else {
-                        "Quad Seat Height"
-                    },
-                    dc.quad_eye_up_m,
-                    is_cur(VehicleClass::Quad),
-                ),
-                (
-                    if is_cur(VehicleClass::Quad) {
-                        "Quad Seat Forward *"
-                    } else {
-                        "Quad Seat Forward"
-                    },
-                    dc.quad_eye_fwd_m,
-                    is_cur(VehicleClass::Quad),
-                ),
-                (
-                    if is_cur(VehicleClass::Watercraft) {
-                        "Boat Seat Height *"
-                    } else {
-                        "Boat Seat Height"
-                    },
-                    dc.boat_eye_up_m,
-                    is_cur(VehicleClass::Watercraft),
-                ),
-                (
-                    if is_cur(VehicleClass::Watercraft) {
-                        "Boat Seat Forward *"
-                    } else {
-                        "Boat Seat Forward"
-                    },
-                    dc.boat_eye_fwd_m,
-                    is_cur(VehicleClass::Watercraft),
-                ),
-                (
-                    if air_cur {
-                        "Aircraft Seat Height *"
-                    } else {
-                        "Aircraft Seat Height"
-                    },
-                    dc.aircraft_eye_up_m,
-                    air_cur,
-                ),
-                (
-                    if air_cur {
-                        "Aircraft Seat Forward *"
-                    } else {
-                        "Aircraft Seat Forward"
-                    },
-                    dc.aircraft_eye_fwd_m,
-                    air_cur,
-                ),
-            ];
-            for (lbl, val, hi) in seat_rows {
-                rows.push(RowRender {
-                    label: lbl.into(),
-                    value: fmt_m(val),
-                    swatch: None,
-                    bar: Some(((val + 0.25) / 0.50, [0.35, 0.85, 0.98, 0.95])),
-                    highlight: hi,
-                });
+            ColorRgb(zone, ch) => {
+                let rgb = zone
+                    .get(&cfg.dial_colors)
+                    .unwrap_or_else(|| zone.fallback_rgb());
+                let (lbl, col) = match ch {
+                    0 => ("    Red", [0.96, 0.30, 0.28, 0.95]),
+                    1 => ("    Green", [0.28, 0.92, 0.48, 0.95]),
+                    _ => ("    Blue", [0.28, 0.62, 1.0, 0.95]),
+                };
+                RowRender::slider(
+                    lbl,
+                    format!("{}", rgb[ch as usize]),
+                    f32::from(rgb[ch as usize]) / 255.0,
+                    col,
+                    false,
+                )
             }
-            rows.push(RowRender {
-                label: "Reset All Seat Offsets".into(),
-                value: "[Click / Enter]".into(),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-            let state = crate::mirrors::hazards_on();
-            rows.push(RowRender {
-                label: "Hazard Lights".into(),
-                value: match state {
-                    Some(true) => "ON".into(),
-                    Some(false) => "OFF".into(),
-                    None if cur_seat.is_some() => "Not available".into(),
-                    None => "(Enter Vehicle)".into(),
-                },
-                swatch: None,
-                bar: None,
-                highlight: state == Some(true),
-            });
-            let state = crate::mirrors::windows_down();
-            rows.push(RowRender {
-                label: "All Windows".into(),
-                value: match state {
-                    Some(true) => "DOWN".into(),
-                    Some(false) => "UP".into(),
-                    None if cur_seat.is_some() => "Not available".into(),
-                    None => "(Enter Vehicle)".into(),
-                },
-                swatch: None,
-                bar: None,
-                highlight: state == Some(true),
-            });
-        }
+            ResetColors => RowRender::item(
+                "Reset All Colors",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
 
-        Tab::Mirrors => {
-            use crate::mirrors::{BoneKind, BoneStatus, SeatRole};
-            let live = crate::mirrors::live_status();
-            let seat_role = live.map(|l| l.seat_role);
-            let bone_tag = |kind: BoneKind| -> &'static str {
-                match live.map(|l| l.bones[kind as usize]) {
-                    Some(BoneStatus::Active) => "",
-                    Some(BoneStatus::Static) => " [STATIC]",
-                    Some(BoneStatus::Missing) => " [N/A]",
-                    None => "",
+            // ---- CONTROLS ----
+            Bind(target) => {
+                let active = st.binding == Some(target);
+                let val = target.value(cfg, st.binding);
+                let tone = if active {
+                    ValueTone::Accent
+                } else if val == "< OFF >" || val == "OFF" {
+                    ValueTone::Off
+                } else {
+                    ValueTone::Normal
+                };
+                RowRender {
+                    highlight: active,
+                    ..RowRender::item(target.label(), val, tone, false)
                 }
-            };
-            let visor_val = |down: bool, kind: BoneKind| -> String {
-                match live.map(|l| l.bones[kind as usize]) {
-                    Some(BoneStatus::Active) => {
-                        if down {
-                            "< DOWN >".into()
-                        } else {
-                            "< UP >".into()
-                        }
-                    }
-                    Some(BoneStatus::Static) => "STATIC".into(),
-                    Some(BoneStatus::Missing) => "N/A".into(),
-                    None => "(Enter Vehicle)".into(),
-                }
-            };
-            let adj = live.map(|l| l.adjust).unwrap_or_default();
-            let in_veh = live.is_some();
-            let drv_star = if seat_role == Some(SeatRole::Driver) {
-                " *"
-            } else {
-                ""
-            };
-            let pax_star = if seat_role == Some(SeatRole::FrontPassenger) {
-                " *"
-            } else {
-                ""
-            };
-            rows.push(RowRender {
-                label: format!("Driver Sunvisor{drv_star}{}", bone_tag(BoneKind::VisorL)),
-                value: visor_val(live.is_some_and(|l| l.visor_l_down), BoneKind::VisorL),
-                swatch: None,
-                bar: None,
-                highlight: live.is_some_and(|l| l.visor_l_down)
-                    || seat_role == Some(SeatRole::Driver),
-            });
-            rows.push(RowRender {
-                label: format!("Passenger Sunvisor{pax_star}{}", bone_tag(BoneKind::VisorR)),
-                value: visor_val(live.is_some_and(|l| l.visor_r_down), BoneKind::VisorR),
-                swatch: None,
-                bar: None,
-                highlight: live.is_some_and(|l| l.visor_r_down)
-                    || seat_role == Some(SeatRole::FrontPassenger),
-            });
-            rows.push(RowRender {
-                label: "Sunvisor Flip Angle".into(),
-                value: if in_veh {
-                    format!("{:+.0} deg", adj.visor_angle_deg)
-                } else {
-                    "(Enter Vehicle)".into()
-                },
-                swatch: None,
-                bar: in_veh.then_some((
-                    (adj.visor_angle_deg + crate::mirrors::MAX_VISOR_ANGLE_DEG)
-                        / (2.0 * crate::mirrors::MAX_VISOR_ANGLE_DEG),
-                    [1.0, 0.78, 0.28, 0.98],
-                )),
-                highlight: false,
-            });
-            let aim_rows = [
-                ("Adjust Left Mirror", AimMirror::Left),
-                ("Adjust Right Mirror", AimMirror::Right),
-                ("Adjust Rearview Mirror", AimMirror::Rear),
-            ];
-            for (lbl, target) in aim_rows {
-                let kind = target.bone_kind();
-                let active = live.is_some_and(|l| l.bones[kind as usize] == BoneStatus::Active);
-                let (yaw, pitch) = target.angles(adj);
-                rows.push(RowRender {
-                    label: format!("{lbl}{}", bone_tag(kind)),
-                    value: if active {
-                        format!("Y:{yaw:+.0} P:{pitch:+.0} [Aim]")
-                    } else if in_veh {
-                        bone_tag(kind).trim().into()
-                    } else {
-                        "(Enter Vehicle)".into()
-                    },
-                    swatch: None,
-                    bar: None,
-                    highlight: active && (yaw.abs() > 1e-2 || pitch.abs() > 1e-2),
-                });
             }
-            rows.push(RowRender {
-                label: if let Some(l) = live {
-                    format!("Reset Mirrors (0x{:08X})", l.model_hash)
-                } else {
-                    "Reset Mirrors & Visors".into()
-                },
-                value: if live.is_some_and(|l| l.has_saved || l.visor_l_down || l.visor_r_down) {
-                    "[Click / Enter]".into()
-                } else {
-                    "Default".into()
-                },
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-        }
-
-        Tab::Controls => {
-            for target in BindTarget::ALL {
-                rows.push(RowRender {
-                    label: target.label().into(),
-                    value: target.value(cfg, st.binding),
-                    swatch: None,
-                    bar: None,
-                    highlight: st.binding == Some(target),
-                });
-            }
-            rows.push(RowRender {
-                label: "Reset Controls".into(),
-                value: "[Click / Enter]".into(),
-                swatch: None,
-                bar: None,
-                highlight: false,
-            });
-        }
+            ResetControls => RowRender::item(
+                "Reset Controls",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
+        };
+        rows.push(row);
     }
     rows
+}
+
+/// Shared panel geometry used identically by mouse hit-testing and drawing.
+struct PanelLayout {
+    s: f32,
+    ts: f32,
+    x: f32,
+    y: f32,
+    panel_w: f32,
+    panel_h: f32,
+    pad: f32,
+    header_h: f32,
+    footer_h: f32,
+    close_rect: (f32, f32, f32, f32),
+    tab_y: f32,
+    tab_h: f32,
+    tab_w: f32,
+    tab_gap: f32,
+    list_y: f32,
+    list_h: f32,
+    row_x: f32,
+    row_w: f32,
+    slider_x: f32,
+    slider_w: f32,
+    needs_scroll: bool,
+    max_scroll: usize,
+    visible: Vec<(usize, f32, f32)>,
+}
+
+impl PanelLayout {
+    fn compute(ov: &Overlay, tab: Tab, entries: &[RowKind], scroll: usize) -> Self {
+        let s = ui_scale(ov);
+        let ts = text_unit_scale(ov, s);
+        let pad = 18.0 * s;
+        let panel_w = (740.0 * s).min((ov.width - 28.0 * s).max(320.0));
+        let header_h = 84.0 * s;
+        let footer_h = 46.0 * s;
+        let palette_h = if tab == Tab::Colors { 48.0 * s } else { 0.0 };
+
+        let avail_list_h = (ov.height - header_h - palette_h - footer_h - 48.0 * s).max(160.0 * s);
+        let max_list_h_u = (avail_list_h / s).min(MAX_LIST_H_U);
+        let total_h_u = total_height_u(entries);
+        let needs_scroll = total_h_u > max_list_h_u + 0.5;
+        let max_scroll = max_scroll_for(entries, max_list_h_u);
+        let clamped_scroll = scroll.min(max_scroll);
+        let vis_end = visible_end_from(entries, clamped_scroll, max_list_h_u);
+
+        let content_h = entries[clamped_scroll..vis_end]
+            .iter()
+            .map(|e| e.height_u() * s)
+            .sum::<f32>();
+        let list_h = if needs_scroll {
+            max_list_h_u * s + 8.0 * s
+        } else {
+            content_h.max(ITEM_ROW_H_U * s) + 8.0 * s
+        };
+        let panel_h = header_h + list_h + palette_h + footer_h;
+        let x = (28.0 * s).min((ov.width - panel_w).max(0.0) * 0.5);
+        let y = ((ov.height - panel_h) * 0.42).max(20.0 * s);
+
+        let close_w = 28.0 * s;
+        let close_h = 26.0 * s;
+        let close_rect = (x + panel_w - pad - close_w, y + 10.0 * s, close_w, close_h);
+
+        let tab_y = y + 44.0 * s;
+        let tab_h = 32.0 * s;
+        let tab_gap = 5.0 * s;
+        let tab_w = (panel_w - pad * 2.0 - tab_gap * (TABS.len() as f32 - 1.0)) / TABS.len() as f32;
+
+        let list_y = y + header_h + 4.0 * s;
+        let row_x = x + pad;
+        let row_w = panel_w - pad * 2.0 - if needs_scroll { 12.0 * s } else { 0.0 };
+        let slider_x = row_x + row_w * 0.52;
+        let slider_w = (row_w * 0.22).clamp(96.0 * s, 152.0 * s);
+
+        let mut visible = Vec::with_capacity(vis_end.saturating_sub(clamped_scroll));
+        let mut cy = list_y;
+        for (idx, entry) in entries
+            .iter()
+            .enumerate()
+            .take(vis_end)
+            .skip(clamped_scroll)
+        {
+            let rh = entry.height_u() * s;
+            visible.push((idx, cy, rh));
+            cy += rh;
+        }
+
+        Self {
+            s,
+            ts,
+            x,
+            y,
+            panel_w,
+            panel_h,
+            pad,
+            header_h,
+            footer_h,
+            close_rect,
+            tab_y,
+            tab_h,
+            tab_w,
+            tab_gap,
+            list_y,
+            list_h,
+            row_x,
+            row_w,
+            slider_x,
+            slider_w,
+            needs_scroll,
+            max_scroll,
+            visible,
+        }
+    }
 }
 
 pub fn draw(ov: &Overlay, _base: usize) {
@@ -3451,29 +3926,17 @@ pub fn draw(ov: &Overlay, _base: usize) {
     let now = Instant::now();
     let ptr = crate::platform_input::pointer_state(ov.width, ov.height);
 
-    // Compute layout geometry identically for hit-testing and drawing.
-    let s = (ov.height / 1080.0).clamp(0.65, 2.0);
-    let panel_w = (700.0 * s).min(ov.width - 32.0 * s);
-    let row_h = 40.0 * s;
-    let header_h = 84.0 * s;
-    let footer_h = 48.0 * s;
-    let pad = 16.0 * s;
-
     let mut request_close = false;
     let mut entered_aim = false;
     let mut hover_swatch: Option<usize> = None;
 
-    // First pass: handle mouse clicks, drags, hovers, and wheel using exact panel geometry.
+    // First pass: handle mouse clicks, drags, hovers, and wheel using exact PanelLayout geometry.
     if let Some((mx, my, lmb, wheel)) = ptr {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         st.clamp_cursor();
-        let total_rows = st.row_count();
-        let palette_h = if st.tab == Tab::Colors { 40.0 * s } else { 0.0 };
-        let shown_rows = total_rows.min(VISIBLE_ROWS);
-        let list_h = (shown_rows.max(1) as f32) * row_h + 10.0 * s;
-        let panel_h = header_h + list_h + palette_h + footer_h;
-        let x = 28.0 * s;
-        let y = ((ov.height - panel_h) * 0.42).max(24.0 * s);
+        let entries = st.entries();
+        let layout = PanelLayout::compute(ov, st.tab, &entries, st.scroll);
+        let s = layout.s;
 
         let clicked = lmb && !st.mouse_lmb_was_down;
         if !lmb {
@@ -3481,108 +3944,96 @@ pub fn draw(ov: &Overlay, _base: usize) {
         }
         st.mouse_lmb_was_down = lmb;
 
-        let tab_y = y + 44.0 * s;
-        let tab_h = 30.0 * s;
-        let tab_gap = 6.0 * s;
-        let tab_w = (panel_w - pad * 2.0 - tab_gap * (TABS.len() as f32 - 1.0)) / TABS.len() as f32;
-        let list_y = y + header_h + 4.0 * s;
-        let row_x = x + pad;
-        let row_w = panel_w
-            - pad * 2.0
-            - if total_rows > VISIBLE_ROWS {
-                10.0 * s
-            } else {
-                0.0
-            };
-        let slider_x = row_x + row_w * 0.50;
-        let slider_w = 128.0 * s;
-
         // Scroll wheel over panel.
-        if wheel != 0 && total_rows > VISIBLE_ROWS && in_rect(mx, my, x, y, panel_w, panel_h) {
-            let max_scroll = total_rows - VISIBLE_ROWS;
+        if wheel != 0
+            && layout.needs_scroll
+            && in_rect(mx, my, layout.x, layout.y, layout.panel_w, layout.panel_h)
+        {
             if wheel > 0 {
                 st.scroll = st.scroll.saturating_sub(1);
             } else {
-                st.scroll = (st.scroll + 1).min(max_scroll);
+                st.scroll = (st.scroll + 1).min(layout.max_scroll);
             }
         }
 
+        let (cx, cy, cw, ch) = layout.close_rect;
         // While waiting for a key/pad bind, LMB is never allowed as a bind; only [X] closes.
         if st.binding.is_some() {
-            let close_w = 28.0 * s;
-            let close_x = x + panel_w - pad - close_w;
-            let close_y = y + 10.0 * s;
-            if clicked && in_rect(mx, my, close_x, close_y, close_w, 26.0 * s) {
+            if clicked && in_rect(mx, my, cx, cy, cw, ch) {
                 st.binding = None;
                 request_close = true;
             }
         } else if let Some((drag_tab, drag_row)) = st.dragging_row {
             if lmb && drag_tab == st.tab {
-                let frac = ((mx - slider_x) / slider_w).clamp(0.0, 1.0);
+                let frac = ((mx - layout.slider_x) / layout.slider_w).clamp(0.0, 1.0);
                 set_slider_frac(&mut st, drag_row, frac, now);
             } else {
                 st.dragging_row = None;
             }
         } else {
             // Close button [X] top-right.
-            let close_w = 28.0 * s;
-            let close_x = x + panel_w - pad - close_w;
-            let close_y = y + 10.0 * s;
-            if clicked && in_rect(mx, my, close_x, close_y, close_w, 26.0 * s) {
+            if clicked && in_rect(mx, my, cx, cy, cw, ch) {
                 request_close = true;
             }
 
             // Tab strip click.
-            if clicked && my >= tab_y && my <= tab_y + tab_h {
+            if clicked && my >= layout.tab_y && my <= layout.tab_y + layout.tab_h {
                 for (i, &t) in TABS.iter().enumerate() {
-                    let tx = x + pad + (tab_w + tab_gap) * i as f32;
-                    if mx >= tx && mx <= tx + tab_w {
-                        st.tab = t;
-                        st.selected = 0;
-                        st.scroll = 0;
-                        st.rgb_open = None;
+                    let tx = layout.x + layout.pad + (layout.tab_w + layout.tab_gap) * i as f32;
+                    if mx >= tx && mx <= tx + layout.tab_w {
+                        st.select_tab(t);
                         break;
                     }
                 }
             }
 
-            // Row hover & click.
-            if in_rect(mx, my, row_x, list_y, row_w, shown_rows as f32 * row_h) {
-                let vis_i = ((my - list_y) / row_h).floor() as usize;
-                let idx = st.scroll + vis_i;
-                if idx < total_rows {
+            // Row hover & click (skip non-selectable section headers).
+            if mx >= layout.row_x && mx <= layout.row_x + layout.row_w {
+                for &(idx, ry, rh) in &layout.visible {
+                    if my < ry || my >= ry + rh {
+                        continue;
+                    }
+                    let Some(item_id) = entries[idx].item() else {
+                        break;
+                    };
                     st.selected = idx;
                     if clicked {
-                        // Clicking directly on slider bar region jumps & begins dragging.
-                        let in_slider_x =
-                            mx >= slider_x - 6.0 * s && mx <= slider_x + slider_w + 6.0 * s;
+                        let in_slider_x = mx >= layout.slider_x - 6.0 * s
+                            && mx <= layout.slider_x + layout.slider_w + 6.0 * s;
                         if in_slider_x
-                            && set_slider_frac(&mut st, idx, (mx - slider_x) / slider_w, now)
+                            && set_slider_frac(
+                                &mut st,
+                                idx,
+                                (mx - layout.slider_x) / layout.slider_w,
+                                now,
+                            )
                         {
                             st.dragging_row = Some((st.tab, idx));
-                        } else if st.tab == Tab::Colors
-                            && matches!(color_row_kind(&st, idx), ColorRow::Zone(_))
-                        {
-                            // Clicking right half cycles presets; clicking label/left expands RGB.
-                            if mx >= row_x + row_w * 0.56 {
-                                let dir = if mx < row_x + row_w * 0.78 { -1 } else { 1 };
+                        } else if matches!(item_id, ItemId::ColorZone(_)) {
+                            if mx >= layout.row_x + layout.row_w * 0.56 {
+                                let dir = if mx < layout.row_x + layout.row_w * 0.78 {
+                                    -1
+                                } else {
+                                    1
+                                };
                                 adjust_selected(&mut st, dir, false, now);
                             } else {
                                 adjust_selected(&mut st, 0, true, now);
                             }
-                        } else if !in_slider_x && is_slider_row(&st, idx) {
-                            // Clicking left label only selects the row; clicking the value area
-                            // to the right of the slider steps by +/-1 without slamming to 0%/100%.
-                            if mx > slider_x + slider_w + 6.0 * s {
-                                let val_mid = slider_x
-                                    + slider_w
-                                    + ((row_x + row_w) - (slider_x + slider_w)) * 0.5;
+                        } else if !in_slider_x && is_slider_item(item_id) {
+                            if mx > layout.slider_x + layout.slider_w + 6.0 * s {
+                                let val_mid = layout.slider_x
+                                    + layout.slider_w
+                                    + ((layout.row_x + layout.row_w)
+                                        - (layout.slider_x + layout.slider_w))
+                                        * 0.5;
                                 let dir = if mx < val_mid { -1 } else { 1 };
                                 adjust_selected(&mut st, dir, false, now);
                             }
                         } else {
-                            // Toggle, cycle, or confirm action row.
-                            let dir = if mx >= row_x + row_w * 0.55 && mx < row_x + row_w * 0.77 {
+                            let dir = if mx >= layout.row_x + layout.row_w * 0.55
+                                && mx < layout.row_x + layout.row_w * 0.77
+                            {
                                 -1
                             } else {
                                 1
@@ -3590,7 +4041,6 @@ pub fn draw(ov: &Overlay, _base: usize) {
                             let was_aiming = st.aim.is_some();
                             adjust_selected(&mut st, dir, true, now);
                             if st.binding.is_some() {
-                                // Clicked with mouse (not Enter/Space or pad A), so no release wait.
                                 st.bind_wait_kb_release = false;
                                 st.bind_wait_pad_release = false;
                             }
@@ -3601,26 +4051,27 @@ pub fn draw(ov: &Overlay, _base: usize) {
                             }
                         }
                     }
+                    break;
                 }
             }
 
             // Color swatch strip hover & click (COLORS tab).
             if st.tab == Tab::Colors {
-                let py = list_y + list_h;
-                let strip_w = panel_w - pad * 2.0;
+                let py = layout.list_y + layout.list_h + 16.0 * s;
+                let strip_w = layout.panel_w - layout.pad * 2.0;
                 let n = COLOR_PRESETS.len();
                 let gap = 3.0 * s;
                 let sw = (strip_w - gap * (n as f32 - 1.0)) / n as f32;
                 let sh = 20.0 * s;
-                if my >= py + 2.0 * s && my <= py + 6.0 * s + sh {
+                if my >= py - 2.0 * s && my <= py + sh + 4.0 * s {
                     for (i, preset) in COLOR_PRESETS.iter().enumerate() {
-                        let sx = x + pad + (sw + gap) * i as f32;
+                        let sx = layout.x + layout.pad + (sw + gap) * i as f32;
                         if mx >= sx && mx <= sx + sw {
                             hover_swatch = Some(i);
                             if clicked {
-                                let target_zone = match color_row_kind(&st, st.selected) {
-                                    ColorRow::Zone(z) | ColorRow::Rgb(z, _) => Some(z),
-                                    ColorRow::ResetAll => st.rgb_open.or(Some(ColorZone::Low)),
+                                let target_zone = match st.selected_item() {
+                                    Some(ItemId::ColorZone(z) | ItemId::ColorRgb(z, _)) => Some(z),
+                                    _ => st.rgb_open.or(Some(ColorZone::Low)),
                                 };
                                 if let Some(zone) = target_zone {
                                     config::update_live(
@@ -3651,186 +4102,268 @@ pub fn draw(ov: &Overlay, _base: usize) {
     let cfg = config::snapshot();
     let dc = drivecam::config_snapshot();
     let cur_seat = drivecam::current_vehicle_seat();
-    let (tab, selected, scroll, rows, active_swatch_idx, binding) = {
+    let (tab, selected, scroll, entries, rows, active_swatch_idx, binding) = {
         let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         st.clamp_cursor();
+        let entries = st.entries();
         let rows = build_rows(&st, &cfg, &dc, cur_seat);
         let swatch_idx = if st.tab == Tab::Colors {
-            match color_row_kind(&st, st.selected) {
-                ColorRow::Zone(z) | ColorRow::Rgb(z, _) => {
+            match st.selected_item() {
+                Some(ItemId::ColorZone(z) | ItemId::ColorRgb(z, _)) => {
                     find_preset_index(z.get(&cfg.dial_colors))
                 }
-                ColorRow::ResetAll => None,
+                _ => None,
             }
         } else {
             None
         };
-        (st.tab, st.selected, st.scroll, rows, swatch_idx, st.binding)
+        (
+            st.tab,
+            st.selected,
+            st.scroll,
+            entries,
+            rows,
+            swatch_idx,
+            st.binding,
+        )
     };
 
-    let palette_h = if tab == Tab::Colors { 40.0 * s } else { 0.0 };
-    let shown_rows = rows.len().min(VISIBLE_ROWS);
-    let list_h = (shown_rows.max(1) as f32) * row_h + 10.0 * s;
-    let panel_h = header_h + list_h + palette_h + footer_h;
+    let layout = PanelLayout::compute(ov, tab, &entries, scroll);
+    let s = layout.s;
+    let ts = layout.ts;
 
-    let x = 28.0 * s;
-    let y = ((ov.height - panel_h) * 0.42).max(24.0 * s);
-
-    // Main panel background + border.
+    // Main panel background + crisp hairline border.
     draw_rect(
         ov,
-        x,
-        y,
-        panel_w,
-        panel_h,
-        [0.05, 0.06, 0.09, 0.92],
+        layout.x,
+        layout.y,
+        layout.panel_w,
+        layout.panel_h,
+        [0.055, 0.068, 0.095, 0.93],
         10.0 * s,
     );
     draw_outline(
         ov,
-        x,
-        y,
-        panel_w,
-        panel_h,
-        [0.32, 0.46, 0.64, 0.78],
+        layout.x,
+        layout.y,
+        layout.panel_w,
+        layout.panel_h,
+        [0.28, 0.42, 0.60, 0.76],
         10.0 * s,
         1.5 * s,
     );
 
-    // Title bar + clickable [X] close button.
-    draw_text(
+    // Title bar: brand + muted version + status badge + [X] close button.
+    let title_y = layout.y + 8.0 * s;
+    let title_h = 30.0 * s;
+    let brand = "VILLAIN-FPV";
+    let brand_scale = 1.18 * ts;
+    draw_text_fitted(
         ov,
-        x + pad,
-        y + 11.0 * s,
-        &format!("VILLAIN-FPV v{}", crate::VERSION),
-        1.18 * s,
-        [0.95, 0.98, 1.0, 0.98],
+        layout.x + layout.pad,
+        title_y,
+        title_h,
+        layout.panel_w * 0.42,
+        brand,
+        brand_scale,
+        [0.96, 0.98, 1.0, 0.99],
         0,
     );
-    let close_w = 28.0 * s;
-    let close_x = x + panel_w - pad - close_w;
-    let close_y = y + 10.0 * s;
+    let (brand_w, _) = measure_text(ov, brand, brand_scale);
+    draw_text_fitted(
+        ov,
+        layout.x + layout.pad + brand_w + 10.0 * s,
+        title_y + 1.0 * s,
+        title_h,
+        layout.panel_w * 0.25,
+        &format!("v{}", crate::VERSION),
+        0.82 * ts,
+        [0.54, 0.64, 0.78, 0.92],
+        0,
+    );
+
+    let (close_x, close_y, close_w, close_h) = layout.close_rect;
     let close_hover =
-        ptr.is_some_and(|(mx, my, _, _)| in_rect(mx, my, close_x, close_y, close_w, 26.0 * s));
+        ptr.is_some_and(|(mx, my, _, _)| in_rect(mx, my, close_x, close_y, close_w, close_h));
     draw_rect(
         ov,
         close_x,
         close_y,
         close_w,
-        26.0 * s,
+        close_h,
         if close_hover {
             [0.78, 0.22, 0.24, 0.95]
         } else {
-            [0.16, 0.19, 0.26, 0.85]
+            [0.14, 0.17, 0.24, 0.88]
         },
-        4.0 * s,
+        5.0 * s,
     );
-    draw_text(
+    draw_text_fitted(
         ov,
         close_x + close_w * 0.5,
-        close_y + 4.0 * s,
+        close_y,
+        close_h,
+        close_w - 4.0 * s,
         "X",
-        0.90 * s,
-        [1.0, 1.0, 1.0, 0.95],
+        0.88 * ts,
+        [1.0, 1.0, 1.0, 0.96],
         1,
     );
+
     let layout_hint = if cfg.speedometer_layout == SpeedoLayout::Off {
-        "HUD: OFF"
+        "HUD OFF"
     } else {
         "LIVE PREVIEW"
     };
-    draw_text(
+    let hint_col = if cfg.speedometer_layout == SpeedoLayout::Off {
+        [0.62, 0.68, 0.78, 0.88]
+    } else {
+        [0.42, 0.86, 1.0, 0.95]
+    };
+    draw_text_fitted(
         ov,
         close_x - 12.0 * s,
-        y + 14.0 * s,
+        title_y,
+        title_h,
+        layout.panel_w * 0.24,
         layout_hint,
-        0.86 * s,
-        [0.45, 0.85, 1.0, 0.92],
+        0.80 * ts,
+        hint_col,
         2,
     );
 
-    // Tab strip.
-    let tab_y = y + 44.0 * s;
-    let tab_h = 30.0 * s;
-    let tab_gap = 6.0 * s;
-    let tab_w = (panel_w - pad * 2.0 - tab_gap * (TABS.len() as f32 - 1.0)) / TABS.len() as f32;
+    // Tab strip with active bottom accent bar.
     for (i, &t) in TABS.iter().enumerate() {
-        let tx = x + pad + (tab_w + tab_gap) * i as f32;
+        let tx = layout.x + layout.pad + (layout.tab_w + layout.tab_gap) * i as f32;
         let active = t == tab;
-        let hovered = ptr.is_some_and(|(mx, my, _, _)| in_rect(mx, my, tx, tab_y, tab_w, tab_h));
+        let hovered = ptr.is_some_and(|(mx, my, _, _)| {
+            in_rect(mx, my, tx, layout.tab_y, layout.tab_w, layout.tab_h)
+        });
         let bg = if active {
-            [0.18, 0.46, 0.76, 0.95]
+            [0.14, 0.30, 0.50, 0.95]
         } else if hovered {
-            [0.18, 0.23, 0.32, 0.95]
+            [0.14, 0.18, 0.26, 0.92]
         } else {
-            [0.11, 0.13, 0.18, 0.88]
+            [0.09, 0.11, 0.16, 0.85]
         };
-        let fg = if active || hovered {
+        let fg = if active {
             [1.0, 1.0, 1.0, 1.0]
+        } else if hovered {
+            [0.92, 0.96, 1.0, 0.98]
         } else {
-            [0.70, 0.76, 0.84, 0.90]
+            [0.62, 0.70, 0.80, 0.90]
         };
-        draw_rect(ov, tx, tab_y, tab_w, tab_h, bg, 5.0 * s);
-        draw_text(
+        draw_rect(
             ov,
-            tx + tab_w * 0.5,
-            tab_y + 6.0 * s,
+            tx,
+            layout.tab_y,
+            layout.tab_w,
+            layout.tab_h,
+            bg,
+            5.0 * s,
+        );
+        if active {
+            draw_rect(
+                ov,
+                tx + 6.0 * s,
+                layout.tab_y + layout.tab_h - 2.5 * s,
+                layout.tab_w - 12.0 * s,
+                2.5 * s,
+                [0.36, 0.82, 1.0, 1.0],
+                1.2 * s,
+            );
+        }
+        draw_text_fitted(
+            ov,
+            tx + layout.tab_w * 0.5,
+            layout.tab_y,
+            layout.tab_h - if active { 2.0 * s } else { 0.0 },
+            layout.tab_w - 8.0 * s,
             t.label(),
-            0.86 * s,
+            0.84 * ts,
             fg,
             1,
         );
     }
 
-    // Rows.
-    let list_y = y + header_h + 4.0 * s;
-    let row_x = x + pad;
-    let row_w = panel_w
-        - pad * 2.0
-        - if rows.len() > VISIBLE_ROWS {
-            10.0 * s
-        } else {
-            0.0
-        };
-    let slider_x = row_x + row_w * 0.50;
-    let slider_w = 128.0 * s;
+    // Subtle divider under tab bar.
+    draw_rect(
+        ov,
+        layout.x + layout.pad,
+        layout.y + layout.header_h - 1.0 * s,
+        layout.panel_w - layout.pad * 2.0,
+        1.0 * s,
+        [0.20, 0.28, 0.38, 0.55],
+        0.0,
+    );
 
-    for vis_i in 0..shown_rows {
-        let idx = scroll + vis_i;
+    // Rows (section headers + selectable items).
+    for &(idx, ry, rh) in &layout.visible {
         let Some(row) = rows.get(idx) else {
             break;
         };
-        let ry = list_y + vis_i as f32 * row_h;
+        if row.is_header {
+            let hdr_scale = 0.76 * ts;
+            let hdr_x = layout.row_x + 4.0 * s;
+            let hdr_col = [0.46, 0.76, 0.98, 0.92];
+            draw_text_fitted(
+                ov,
+                hdr_x,
+                ry + 4.0 * s,
+                rh - 4.0 * s,
+                layout.row_w * 0.7,
+                &row.label,
+                hdr_scale,
+                hdr_col,
+                0,
+            );
+            let (tw, _) = measure_text(ov, &row.label, hdr_scale);
+            let rule_x = hdr_x + tw + 10.0 * s;
+            let rule_w = (layout.row_x + layout.row_w - 4.0 * s) - rule_x;
+            if rule_w > 12.0 * s {
+                draw_rect(
+                    ov,
+                    rule_x,
+                    ry + 4.0 * s + (rh - 4.0 * s) * 0.5,
+                    rule_w,
+                    1.0 * s,
+                    [0.24, 0.36, 0.50, 0.45],
+                    0.0,
+                );
+            }
+            continue;
+        }
+
         let is_sel = idx == selected;
+        let box_h = rh - 2.0 * s;
         if is_sel {
             draw_rect(
                 ov,
-                row_x,
+                layout.row_x,
                 ry,
-                row_w,
-                row_h - 3.0 * s,
-                [0.16, 0.34, 0.56, 0.88],
+                layout.row_w,
+                box_h,
+                [0.14, 0.30, 0.50, 0.86],
                 5.0 * s,
+            );
+            draw_rect(
+                ov,
+                layout.row_x,
+                ry + 3.0 * s,
+                3.0 * s,
+                box_h - 6.0 * s,
+                [0.36, 0.82, 1.0, 1.0],
+                1.5 * s,
             );
             draw_outline(
                 ov,
-                row_x,
+                layout.row_x,
                 ry,
-                row_w,
-                row_h - 3.0 * s,
-                [0.45, 0.78, 1.0, 0.85],
+                layout.row_w,
+                box_h,
+                [0.38, 0.74, 0.98, 0.65],
                 5.0 * s,
                 1.0 * s,
-            );
-        } else if vis_i % 2 == 1 {
-            draw_rect(
-                ov,
-                row_x,
-                ry,
-                row_w,
-                row_h - 3.0 * s,
-                [0.09, 0.10, 0.14, 0.55],
-                4.0 * s,
             );
         }
 
@@ -3839,23 +4372,31 @@ pub fn draw(ov: &Overlay, _base: usize) {
         } else if row.highlight {
             [0.52, 0.92, 1.0, 0.96]
         } else {
-            [0.85, 0.89, 0.95, 0.97]
+            dim_rgba([0.86, 0.90, 0.96, 0.97], row.dimmed)
         };
-        draw_text(
+        let label_x = layout.row_x + 12.0 * s;
+        let label_max_w = if row.bar.is_some() {
+            (layout.slider_x - label_x - 10.0 * s).max(40.0 * s)
+        } else {
+            layout.row_w * 0.54
+        };
+        draw_text_fitted(
             ov,
-            row_x + 10.0 * s,
-            ry + 9.0 * s,
+            label_x,
+            ry,
+            box_h,
+            label_max_w,
             &row.label,
-            0.96 * s,
+            0.94 * ts,
             lbl_col,
             0,
         );
 
-        let val_right = row_x + row_w - 10.0 * s;
+        let val_right = layout.row_x + layout.row_w - 12.0 * s;
         if let Some([r, g, b]) = row.swatch {
             let sw = 18.0 * s;
             let sx = val_right - sw;
-            let sy = ry + 9.0 * s;
+            let sy = ry + (box_h - sw) * 0.5;
             draw_rect(
                 ov,
                 sx,
@@ -3870,100 +4411,135 @@ pub fn draw(ov: &Overlay, _base: usize) {
                 ],
                 3.0 * s,
             );
-            draw_outline(ov, sx, sy, sw, sw, [1.0, 1.0, 1.0, 0.75], 3.0 * s, 1.0 * s);
-            draw_text(
+            draw_outline(ov, sx, sy, sw, sw, [1.0, 1.0, 1.0, 0.78], 3.0 * s, 1.0 * s);
+            draw_text_fitted(
                 ov,
                 sx - 8.0 * s,
-                ry + 9.0 * s,
+                ry,
+                box_h,
+                layout.row_w * 0.36,
                 &row.value,
-                0.90 * s,
+                0.88 * ts,
                 [0.95, 0.97, 1.0, 0.98],
                 2,
             );
         } else {
-            draw_text(
+            let val_max_w = if row.bar.is_some() {
+                (val_right - (layout.slider_x + layout.slider_w + 10.0 * s)).max(40.0 * s)
+            } else {
+                layout.row_w * 0.42
+            };
+            let val_col = dim_rgba(row.tone.color(is_sel), row.dimmed && !is_sel);
+            draw_text_fitted(
                 ov,
                 val_right,
-                ry + 9.0 * s,
+                ry,
+                box_h,
+                val_max_w,
                 &row.value,
-                0.96 * s,
-                if is_sel {
-                    [1.0, 0.96, 0.78, 1.0]
-                } else {
-                    [0.92, 0.96, 1.0, 0.97]
-                },
+                0.92 * ts,
+                val_col,
                 2,
             );
         }
 
         if let Some((frac, col)) = row.bar {
-            let bh = 8.0 * s;
-            let by = ry + (row_h - 3.0 * s - bh) * 0.5;
+            let bh = 6.0 * s;
+            let by = ry + (box_h - bh) * 0.5;
+            let fill_col = dim_rgba(col, row.dimmed && !is_sel);
             draw_rect(
                 ov,
-                slider_x,
+                layout.slider_x,
                 by,
-                slider_w,
+                layout.slider_w,
                 bh,
-                [0.16, 0.19, 0.26, 0.95],
-                4.0 * s,
+                [0.15, 0.18, 0.25, 0.95],
+                3.0 * s,
             );
             let f = frac.clamp(0.0, 1.0);
             if f > 0.005 {
-                draw_rect(ov, slider_x, by, slider_w * f, bh, col, 4.0 * s);
+                draw_rect(
+                    ov,
+                    layout.slider_x,
+                    by,
+                    layout.slider_w * f,
+                    bh,
+                    fill_col,
+                    3.0 * s,
+                );
             }
-            // Slider knob for easy drag feedback.
-            let kx = slider_x + slider_w * f - 4.0 * s;
+            let kw = 8.0 * s;
+            let kh = bh + 6.0 * s;
+            let kx = (layout.slider_x + layout.slider_w * f - kw * 0.5)
+                .clamp(layout.slider_x, layout.slider_x + layout.slider_w - kw);
             draw_rect(
                 ov,
-                kx.clamp(slider_x, slider_x + slider_w - 8.0 * s),
-                by - 2.0 * s,
-                8.0 * s,
-                bh + 4.0 * s,
-                [0.96, 0.98, 1.0, 0.96],
-                3.0 * s,
+                kx,
+                by - 3.0 * s,
+                kw,
+                kh,
+                dim_rgba([0.96, 0.98, 1.0, 0.98], row.dimmed && !is_sel),
+                4.0 * s,
             );
         }
     }
 
-    // Scrollbar when tab has more rows than VISIBLE_ROWS.
-    if rows.len() > VISIBLE_ROWS {
-        let track_x = x + panel_w - pad - 4.0 * s;
-        let track_y = list_y;
-        let track_h = shown_rows as f32 * row_h - 3.0 * s;
+    // Scrollbar when tab has more content than fits in the list viewport.
+    if layout.needs_scroll && layout.max_scroll > 0 {
+        let track_x = layout.x + layout.panel_w - layout.pad - 4.0 * s;
+        let track_y = layout.list_y;
+        let track_h = (layout.list_h - 10.0 * s).max(20.0 * s);
         draw_rect(
             ov,
             track_x,
             track_y,
             4.0 * s,
             track_h,
-            [0.16, 0.19, 0.25, 0.85],
+            [0.14, 0.17, 0.24, 0.85],
             2.0 * s,
         );
-        let thumb_h = (track_h * (VISIBLE_ROWS as f32 / rows.len() as f32)).max(18.0 * s);
-        let max_scroll = (rows.len() - VISIBLE_ROWS) as f32;
-        let thumb_y = track_y + (track_h - thumb_h) * (scroll as f32 / max_scroll);
+        let vis_frac = (layout.visible.len() as f32 / entries.len().max(1) as f32).clamp(0.12, 1.0);
+        let thumb_h = (track_h * vis_frac).max(20.0 * s);
+        let scroll_frac =
+            (scroll.min(layout.max_scroll) as f32 / layout.max_scroll as f32).clamp(0.0, 1.0);
+        let thumb_y = track_y + (track_h - thumb_h) * scroll_frac;
         draw_rect(
             ov,
             track_x,
             thumb_y,
             4.0 * s,
             thumb_h,
-            [0.42, 0.76, 1.0, 0.92],
+            [0.38, 0.78, 1.0, 0.92],
             2.0 * s,
         );
     }
 
     // Clickable color swatch strip on COLORS tab.
     if tab == Tab::Colors {
-        let py = list_y + list_h;
-        let strip_w = panel_w - pad * 2.0;
+        let strip_top = layout.list_y + layout.list_h;
+        let label_text = hover_swatch
+            .or(active_swatch_idx)
+            .map(|i| format!("QUICK PALETTE  -  {}", COLOR_PRESETS[i].name))
+            .unwrap_or_else(|| "QUICK PALETTE".to_owned());
+        draw_text_fitted(
+            ov,
+            layout.x + layout.pad + 2.0 * s,
+            strip_top,
+            14.0 * s,
+            layout.panel_w - layout.pad * 2.0,
+            &label_text,
+            0.70 * ts,
+            [0.54, 0.72, 0.90, 0.90],
+            0,
+        );
+        let py = strip_top + 16.0 * s;
+        let strip_w = layout.panel_w - layout.pad * 2.0;
         let n = COLOR_PRESETS.len();
         let gap = 3.0 * s;
         let sw = (strip_w - gap * (n as f32 - 1.0)) / n as f32;
         let sh = 20.0 * s;
         for (i, preset) in COLOR_PRESETS.iter().enumerate() {
-            let sx = x + pad + (sw + gap) * i as f32;
+            let sx = layout.x + layout.pad + (sw + gap) * i as f32;
             let col = match preset.rgb {
                 Some([r, g, b]) => [
                     f32::from(r) / 255.0,
@@ -3973,12 +4549,12 @@ pub fn draw(ov: &Overlay, _base: usize) {
                 ],
                 None => [0.22, 0.26, 0.34, 0.95],
             };
-            draw_rect(ov, sx, py + 4.0 * s, sw, sh, col, 3.0 * s);
+            draw_rect(ov, sx, py, sw, sh, col, 3.0 * s);
             if active_swatch_idx == Some(i) || hover_swatch == Some(i) {
                 draw_outline(
                     ov,
                     sx - 1.0 * s,
-                    py + 3.0 * s,
+                    py - 1.0 * s,
                     sw + 2.0 * s,
                     sh + 2.0 * s,
                     [1.0, 1.0, 1.0, 1.0],
@@ -3989,70 +4565,184 @@ pub fn draw(ov: &Overlay, _base: usize) {
         }
     }
 
-    // Footer hints.
-    let fy = y + panel_h - footer_h + 6.0 * s;
+    // Footer: contextual description for the highlighted item + compact navigation hint.
+    let fy = layout.y + layout.panel_h - layout.footer_h;
     draw_rect(
         ov,
-        x + pad,
-        fy - 5.0 * s,
-        panel_w - pad * 2.0,
+        layout.x + layout.pad,
+        fy,
+        layout.panel_w - layout.pad * 2.0,
         1.0 * s,
-        [0.25, 0.32, 0.42, 0.60],
+        [0.22, 0.30, 0.42, 0.58],
         0.0,
     );
-    let hint1 = if tab == Tab::Colors {
-        "Click Swatch/Slider  |  WASD: Nav  |  Enter/Click: RGB  |  Q/E: Tabs"
-    } else if tab == Tab::Mirrors {
-        "Enter / A / Click Mirror: Live Aim (L-Stick/WASD + R-Stick/Mouse Look)"
-    } else if tab == Tab::Controls {
-        "Enter / A: Press to Bind  |  Left/Right: Change Pad Button"
-    } else {
-        "Mouse: Click & Drag  |  WASD: Move/Adjust  |  Q/E or LB/RB: Tabs"
-    };
-    draw_text(
+    let selected_desc = entries
+        .get(selected)
+        .and_then(|e| e.item())
+        .map(item_description)
+        .unwrap_or("Mouse: Click & Drag  |  WASD / Arrows: Nav  |  Q/E or LB/RB: Tabs");
+    let footer_max_w = layout.panel_w - layout.pad * 2.0;
+    draw_text_fitted(
         ov,
-        x + pad,
-        fy + 1.0 * s,
-        hint1,
-        0.76 * s,
-        [0.74, 0.82, 0.92, 0.95],
+        layout.x + layout.pad,
+        fy + 5.0 * s,
+        18.0 * s,
+        footer_max_w,
+        selected_desc,
+        0.74 * ts,
+        [0.82, 0.90, 0.98, 0.96],
         0,
     );
     let menu_key_label = config::key::name(cfg.menu_key).to_ascii_uppercase();
     let hint2 = if tab == Tab::Mirrors {
-        "Note: Crisp mirror reflections need full-resolution reflections.".to_owned()
+        "Note: Crisp mirror reflections need full-resolution reflections.  |  Q/E or LB/RB: Tabs"
+            .to_owned()
     } else if binding.is_some() {
-        "Esc: OFF  |  View / Back / Select: Cancel".to_owned()
+        "Esc: Set OFF  |  View / Back / Select: Cancel".to_owned()
     } else {
-        format!("Esc / B / {menu_key_label} / [X]: Close  |  Change Keys: CONTROLS tab")
+        format!(
+            "WASD / Mouse: Adjust  |  Q/E or LB/RB: Tabs  |  Esc / B / {menu_key_label} / [X]: Close"
+        )
     };
-    draw_text(
+    draw_text_fitted(
         ov,
-        x + pad,
-        fy + 20.0 * s,
+        layout.x + layout.pad,
+        fy + 24.0 * s,
+        18.0 * s,
+        footer_max_w,
         &hint2,
-        0.72 * s,
+        0.70 * ts,
         if tab == Tab::Mirrors {
             [1.0, 0.80, 0.36, 0.95]
         } else {
-            [0.60, 0.70, 0.82, 0.90]
+            [0.56, 0.66, 0.78, 0.88]
         },
         0,
     );
 
-    // On Windows where the game hides the OS cursor, draw a crisp pointer dot at `(mx, my)`.
+    // On Windows where the game hides the OS cursor, draw a resolution-scaled pointer dot.
     #[cfg(windows)]
     if let Some((mx, my, _, _)) = ptr {
+        let r_out = 5.0 * s;
+        let r_in = 3.5 * s;
         draw_rect(
             ov,
-            mx - 5.0,
-            my - 5.0,
-            10.0,
-            10.0,
+            mx - r_out,
+            my - r_out,
+            r_out * 2.0,
+            r_out * 2.0,
             [0.05, 0.06, 0.09, 0.95],
-            5.0,
+            r_out,
         );
-        draw_rect(ov, mx - 3.5, my - 3.5, 7.0, 7.0, [1.0, 1.0, 1.0, 0.98], 3.5);
+        draw_rect(
+            ov,
+            mx - r_in,
+            my - r_in,
+            r_in * 2.0,
+            r_in * 2.0,
+            [1.0, 1.0, 1.0, 0.98],
+            r_in,
+        );
+    }
+}
+
+fn item_description(id: ItemId) -> &'static str {
+    use ItemId::*;
+    match id {
+        // CAMERA
+        FirstPerson => "Adds First Person as the 4th camera view on View / V.",
+        FirstPersonDrivingOnly => "Glides into 1P when entering a vehicle and back to 3P on foot.",
+        VehicleEntryForward => "Keeps the 1P camera facing forward when climbing into a vehicle.",
+        PhoneFocus => "Keeps the world sharp instead of blurred during 1P phone calls.",
+        BaseExposure => "Base exterior exposure offset (EV) while seated in 1P vehicles.",
+        SpeedExposure => "Target exterior exposure (EV) ramped smoothly as speed climbs.",
+        DriveCamEnabled => "Hooks 1P driving camera for head physics, speed FOV & seat offsets.",
+        DriveCamActive => {
+            "Toggle live 1P driving camera sway & head physics (hold V / View in car)."
+        }
+        CameraMotion => "Overall strength of braking, cornering, bump and shift camera motion.",
+        VerticalLook => "Tilts the 1P driving camera to look over hills, crests, dips and jumps.",
+        ShiftJolt => "Adds a subtle head nod when upshifting or downshifting.",
+        ShiftJoltScale => "Strength multiplier for gear-shift head jolt.",
+        SpeedFovBoost => "Widens 1P driving FOV smoothly as vehicle speed rises.",
+        SpeedFovMax => "Maximum extra degrees of FOV added at top speed.",
+        BrakeFovScale => "How much 1P driving FOV tightens under hard braking.",
+        FovEnabled => "Overrides stock gameplay FOV using the four sliders below.",
+        FovLodFix => "Compensates LOD distance at high FOV (90+ deg) to keep distant detail sharp.",
+        Fov3pFoot => "Horizontal FOV (16:9) on foot in third person (0 = stock).",
+        Fov3pVehicle => "Horizontal FOV (16:9) in vehicles in third person (0 = stock).",
+        Fov1pFoot => "Horizontal FOV (16:9) on foot in first person (0 = stock).",
+        Fov1pVehicle => "Horizontal FOV (16:9) in vehicles in first person (0 = stock).",
+        // VEHICLE
+        RepairVehicle => "Instantly repairs the current vehicle and refills its tank or battery.",
+        FillFuel => "Refills fuel tank or recharges battery to 100%.",
+        HazardLights => "Toggles hazard blinkers on the current vehicle.",
+        AllWindows => "Rolls every window down or back up on the current vehicle.",
+        AdjustVehicleCamera => {
+            "Live 1P seat camera adjust for this model (L-Stick/WASD + LT/RT or Q/E)."
+        }
+        CameraPositionSource => {
+            "Switch this vehicle between its own saved seat position and its class default."
+        }
+        SeatClassSelect => "Choose which vehicle class the Height & Forward defaults below edit.",
+        SeatClassHeight => "Default vertical 1P eye offset for the selected vehicle class.",
+        SeatClassForward => "Default forward/back 1P eye offset for the selected vehicle class.",
+        ResetAllSeats => "Resets all five vehicle-class default seat offsets back to stock.",
+        TrafficDensity => "Live multiplier for moving traffic vehicles (1.0x = stock).",
+        ParkedDensity => "Live multiplier for parked vehicles (1.0x = stock).",
+        // MIRRORS
+        AimMirrorLeft | AimMirrorRight | AimMirrorRear => {
+            "Enter / A / Click to live-aim mirror (L-Stick/WASD aim, R-Stick/Mouse look)."
+        }
+        DriverVisor | PassengerVisor => "Smoothly flips the sunvisor down or up.",
+        VisorAngle => "Adjusts how far down the sunvisor rotates for this vehicle.",
+        ResetMirrors => "Resets saved mirror angles and sunvisors for this vehicle.",
+        // SHIFTING
+        GatedShifting => "Enables gated manual gearbox with dedicated gas/brake and Park (P).",
+        ActiveShiftMode => "Switches the current vehicle between MANUAL and AUTO shifting.",
+        StartInManual => "Starts every vehicle in Manual mode when you get in.",
+        ShiftInputMode => "Choose Gamepad, Keyboard, or Auto (both simultaneously).",
+        BrakeToReverse => "Hold brake once stopped to shift into Reverse (like automatic).",
+        IdleCreep => "Gentle roll in 1st, 2nd and Reverse when off brakes and clutch.",
+        CreepStrength => "Strength of idle creep pull when off throttle.",
+        UpshiftThrottleCut => "Briefly cuts throttle on upshifts for crisp rev drops.",
+        ThrottleCutTime => "Duration of the upshift throttle cut in milliseconds.",
+        ArmedAutoClutch => "Returns LB to the game for drive-by aiming while armed.",
+        OverRevGuard => {
+            "Blocks dangerous downshifts above this RPM limit (OFF allows money-shifts)."
+        }
+        EngineWear => "Redlining and bad downshifts wear engine health (clamped at 10%).",
+        EngineWearScale => "Multiplier for how quickly engine wear builds up.",
+        EngineStall => "Lugging the engine in 2nd gear or higher can stall the car.",
+        // HUD
+        SpeedoLayout => "Cycles speedometer style: Dial, Forza, NFS, Man6, Gear, or Off.",
+        SpeedoUnits => "Speed & odometer display units (MPH, KMH, or OFF).",
+        SpeedoScale => "Size multiplier for the speedometer overlay.",
+        SpeedoOpacity => "Transparency of the speedometer overlay.",
+        SpeedoX => "Horizontal screen placement of the speedometer (0% left - 100% right).",
+        SpeedoY => "Vertical screen placement of the speedometer (0% top - 100% bottom).",
+        SpeedoDemo => "Shows a live preview speedometer on foot while tuning position and colors.",
+        Odometer => "Shows a rolling mileage counter on the speedometer.",
+        OdometerCounts => "Track one total across all vehicles, or each vehicle's own mileage.",
+        OdometerRealism => {
+            "Gives each new vehicle realistic starting mileage based on class and wear."
+        }
+        MinimapZoomDriving => {
+            "Minimap zoom while driving (lower = zoomed out wider, 1.00x = stock)."
+        }
+        MinimapZoomOnFoot => "Minimap zoom on foot (lower = zoomed out wider, 1.00x = stock).",
+        HdrPaperWhite => "Windows HDR overlay brightness in nits (default 250 nits).",
+        ResetHud => "Resets speedometer, odometer, minimap zoom and HDR brightness to defaults.",
+        // COLORS
+        ColorZone(_) => "Left/Right: cycle 20 presets  |  Enter/Click label: expand RGB sliders.",
+        ColorRgb(_, _) => "Drag slider or Left/Right to fine-tune this RGB channel (0 - 255).",
+        ResetColors => "Resets all 7 speedometer color zones back to default.",
+        // CONTROLS
+        Bind(t) if t.is_pad() => {
+            "Enter / A: press new gamepad button  |  Left/Right: cycle choices."
+        }
+        Bind(_) => "Enter / Click: press any key to bind  |  Esc clears to OFF.",
+        ResetControls => "Resets all keyboard and gamepad bindings to defaults.",
     }
 }
 
@@ -4080,7 +4770,7 @@ fn draw_camera_hud(ov: &Overlay, eye: EyeOffset) {
     let help = if dc.enabled {
         "L-Stick / WASD: Move   |   R-Stick / Mouse: Look   |   LT/RT or Q/E: Back / Forward"
     } else {
-        "Turn on DriveCam Enabled in the CAM/FOV tab to see camera changes"
+        "Turn on DriveCam Enabled in the CAMERA tab to see camera changes"
     };
     let cm = |v: f32| v * 100.0;
     draw_adjust_pill(
@@ -4103,22 +4793,23 @@ fn draw_camera_hud(ov: &Overlay, eye: EyeOffset) {
 /// Bottom-center pill of the live adjust mode. `dot` is the marker position, `0.0..=1.0` from the
 /// left and top of the crosshair box.
 fn draw_adjust_pill(ov: &Overlay, dot: (f32, f32), title: &str, values: &str, help: [&str; 2]) {
-    let s = (ov.height / 1080.0).clamp(0.65, 2.0);
-    let w = (660.0 * s).min(ov.width - 32.0 * s);
+    let s = ui_scale(ov);
+    let ts = text_unit_scale(ov, s);
+    let w = (680.0 * s).min(ov.width - 32.0 * s);
     let h = 86.0 * s;
     let x = (ov.width - w) * 0.5;
     let y = ov.height - h - 26.0 * s;
     let pad = 16.0 * s;
 
-    draw_rect(ov, x, y, w, h, [0.06, 0.08, 0.12, 0.86], 10.0 * s);
-    draw_outline(ov, x, y, w, h, [0.32, 0.78, 1.0, 0.85], 10.0 * s, 1.5 * s);
+    draw_rect(ov, x, y, w, h, [0.055, 0.068, 0.095, 0.90], 10.0 * s);
+    draw_outline(ov, x, y, w, h, [0.34, 0.78, 1.0, 0.85], 10.0 * s, 1.5 * s);
 
     // Compact 2D crosshair pad on the right side of the pill.
     let box_w = 58.0 * s;
-    let box_h = 42.0 * s;
+    let box_h = 44.0 * s;
     let bx = x + w - pad - box_w;
     let by = y + (h - box_h) * 0.5;
-    draw_rect(ov, bx, by, box_w, box_h, [0.11, 0.15, 0.22, 0.95], 5.0 * s);
+    draw_rect(ov, bx, by, box_w, box_h, [0.10, 0.14, 0.21, 0.95], 5.0 * s);
     draw_outline(
         ov,
         bx,
@@ -4162,42 +4853,51 @@ fn draw_adjust_pill(ov: &Overlay, dot: (f32, f32), title: &str, values: &str, he
         dot_r,
     );
 
+    let text_area_w = (bx - 16.0 * s) - (x + pad);
     // Top row: what is being adjusted + live values.
-    draw_text(
+    draw_text_fitted(
         ov,
         x + pad,
-        y + 12.0 * s,
+        y + 10.0 * s,
+        22.0 * s,
+        text_area_w * 0.48,
         title,
-        0.96 * s,
+        0.96 * ts,
         [0.35, 0.88, 1.0, 1.0],
         0,
     );
-    draw_text(
+    draw_text_fitted(
         ov,
         bx - 16.0 * s,
-        y + 12.0 * s,
+        y + 10.0 * s,
+        22.0 * s,
+        text_area_w * 0.50,
         values,
-        0.92 * s,
+        0.92 * ts,
         [1.0, 0.88, 0.45, 1.0],
         2,
     );
 
-    // Bottom row: concise live controls.
-    draw_text(
+    // Bottom rows: concise live controls.
+    draw_text_fitted(
         ov,
         x + pad,
-        y + 42.0 * s,
+        y + 39.0 * s,
+        18.0 * s,
+        text_area_w,
         help[0],
-        0.74 * s,
+        0.74 * ts,
         [0.82, 0.88, 0.96, 0.95],
         0,
     );
-    draw_text(
+    draw_text_fitted(
         ov,
         x + pad,
         y + 58.0 * s,
+        18.0 * s,
+        text_area_w,
         help[1],
-        0.70 * s,
+        0.70 * ts,
         [0.64, 0.74, 0.86, 0.92],
         0,
     );
@@ -4262,7 +4962,6 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
 
-        // Open menu and enter Aim Mode as if triggered by keyboard Enter.
         OPEN.store(true, Relaxed);
         AIM_MODE.store(AIM_MIRROR, Relaxed);
         {
@@ -4275,23 +4974,19 @@ mod tests {
             st.aim_last_pad = Some(now);
         }
 
-        // Idle gamepad polls first: clears aim_wait_pad_release only, NOT aim_wait_kb_release.
         let (_, lx, ly) = filter_pad(0, 0.5, -0.5, (0.0, 0.0), now + Duration::from_millis(16));
         assert_eq!((lx, ly), (0.0, 0.0));
         assert!(is_aiming_mirror());
 
-        // Keyboard still holds Enter: must STAY in Aim Mode (no immediate kick-out).
         let (open, _) = filter_keyboard(&[VK_RETURN], false, now + Duration::from_millis(16));
         assert!(open);
         assert!(is_aiming_mirror());
 
-        // Release Enter, then press Enter fresh -> edge-triggered exit leaves Aim Mode cleanly.
         let _ = filter_keyboard(&[], false, now + Duration::from_millis(32));
         assert!(is_aiming_mirror());
         let _ = filter_keyboard(&[VK_RETURN], false, now + Duration::from_millis(48));
         assert!(!is_aiming_mirror());
 
-        // Now test cross-device bind wait: enter pad bind while pad A is held, KB is idle.
         {
             let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
             st.reset_inputs();
@@ -4299,9 +4994,7 @@ mod tests {
             st.bind_wait_pad_release = true;
             st.bind_wait_kb_release = false;
         }
-        // Keyboard idle poll must NOT clear bind_wait_pad_release.
         let _ = filter_keyboard(&[], false, now + Duration::from_millis(64));
-        // Gamepad still holding A must wait for release instead of immediately auto-binding A.
         let (_, lx2, ly2) = filter_pad(
             pad::A,
             0.8,
@@ -4316,8 +5009,6 @@ mod tests {
             assert!(st.bind_wait_pad_release);
         }
 
-        // Enter Aim Mode and verify manual_gearbox::filter_pad zeros triggers/L-stick
-        // while passing Right Stick through for mirror look.
         OPEN.store(true, Relaxed);
         AIM_MODE.store(AIM_MIRROR, Relaxed);
         {
@@ -4341,7 +5032,6 @@ mod tests {
         assert_eq!(aim_out.left_trigger, 0.0);
         assert_eq!(aim_out.right_trigger, 0.0);
         assert_eq!((aim_out.left_x, aim_out.left_y), (0.0, 0.0));
-        // Note: pressing A exited Aim Mode, so let's test with buttons=0 while aiming.
         OPEN.store(true, Relaxed);
         AIM_MODE.store(AIM_MIRROR, Relaxed);
         {
@@ -4373,7 +5063,6 @@ mod tests {
         let near = |a: EyeOffset, side: f32, up: f32, fwd: f32| {
             (a.side - side).abs() < 1e-5 && (a.up - up).abs() < 1e-5 && (a.fwd - fwd).abs() < 1e-5
         };
-        // Stick right / up move right / up; inside the deadzone nothing moves.
         assert!(near(
             camera_pad_delta(1.0, 0.1, (0.0, 0.0), 0.05),
             0.006,
@@ -4386,7 +5075,6 @@ mod tests {
             -0.006,
             0.0
         ));
-        // RT moves forward, LT back; a light touch does nothing and both together cancel out.
         let triggers = |lt: f32, rt: f32| camera_pad_delta(0.0, 0.0, (lt, rt), 0.05);
         assert!(near(triggers(0.0, 1.0), 0.0, 0.0, 0.006));
         assert!(near(triggers(1.0, 0.0), 0.0, 0.0, -0.006));
@@ -4412,7 +5100,6 @@ mod tests {
             st.begin_aim(AimTarget::Camera, at);
         };
 
-        // Entered with A still held: stays in until A is released and pressed again.
         start(now);
         let _ = filter_pad(
             pad::A,
@@ -4423,7 +5110,6 @@ mod tests {
         );
         assert!(is_aiming() && !is_aiming_mirror());
         let _ = filter_pad(0, 0.0, 0.0, (0.0, 0.0), now + Duration::from_millis(32));
-        // LB/RB must not switch to a mirror here.
         let (b, lx, ly) = filter_pad(
             pad::RB,
             0.9,
@@ -4442,7 +5128,6 @@ mod tests {
         );
         assert!(!is_aiming() && is_open());
 
-        // Keyboard: Q/E keep the mode, Esc leaves it without closing the menu.
         let later = now + Duration::from_secs(1);
         start(later);
         let _ = filter_keyboard(&[], false, later + Duration::from_millis(16));
@@ -4455,29 +5140,27 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_tab_rows_match_their_numbers() {
+    fn vehicle_tab_groups_actions_seats_and_world_cleanly() {
         let mut st = MenuState::new();
-        st.tab = Tab::Seats;
-        for seat in [None, Some((VehicleClass::Car, 0xD3E3_CCE2))] {
+        st.select_tab(Tab::Seats);
+        for seat in [None, Some((VehicleClass::Motorbike, 0xD3E3_CCE2))] {
+            let entries = st.entries();
             let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), seat);
-            assert_eq!(rows.len(), st.row_count());
-            for (i, label) in [
-                (0, "Repair"),
-                (1, "Fill Fuel"),
-                (2, "Traffic Density"),
-                (4, "Adjust This Vehicle's Camera"),
-                (5, "Camera Position From"),
-                (6, "Car Seat Height"),
-                (15, "Aircraft Seat Forward"),
-                (16, "Reset All Seat Offsets"),
-                (17, "Hazard Lights"),
-                (18, "All Windows"),
-            ] {
-                assert!(rows[i].label.starts_with(label), "{i}: {}", rows[i].label);
-            }
-            for (i, row) in rows.iter().enumerate() {
-                assert_eq!(row.bar.is_some(), is_slider_row(&st, i), "{i}");
-            }
+            assert_eq!(rows.len(), entries.len());
+            assert!(rows[0].is_header && rows[0].label == "QUICK ACTIONS");
+            assert!(rows[1].label.starts_with("Repair"));
+            assert!(rows[2].label.starts_with("Fill Fuel"));
+            assert!(rows[3].label.starts_with("Hazard Lights"));
+            assert!(rows[4].label.starts_with("All Windows"));
+            assert!(rows[5].is_header && rows[5].label == "SEAT & CAMERA POSITION");
+            let expected_class = if seat.is_some() { "Bike" } else { "Car" };
+            assert!(rows[8].value.contains(expected_class));
+            assert!(rows[9].label.starts_with(expected_class));
+            assert!(rows[10].label.starts_with(expected_class));
+            assert!(rows[12].is_header && rows[12].label == "WORLD & TRAFFIC");
+            assert!(rows[13].label.starts_with("Traffic Density"));
+            assert!(rows[14].label.starts_with("Parked Vehicle Density"));
+            assert_eq!(max_scroll_for(&entries, MAX_LIST_H_U), 0);
         }
     }
 
@@ -4509,18 +5192,119 @@ mod tests {
     }
 
     #[test]
-    fn every_tab_draws_the_rows_it_counts() {
+    fn every_tab_draws_its_entries_and_navigation_skips_headers() {
         let mut st = MenuState::new();
         for tab in TABS {
-            st.tab = tab;
+            st.select_tab(tab);
+            let entries = st.entries();
             let rows = build_rows(&st, &Config::default(), &DriveCamConfig::default(), None);
-            assert_eq!(rows.len(), st.row_count(), "{tab:?}");
-            if tab == Tab::CamFov {
-                assert!(rows[1].label.starts_with("First Person Driving Only"));
-                for (i, row) in rows.iter().enumerate() {
-                    assert_eq!(row.bar.is_some(), is_slider_row(&st, i), "{}", row.label);
+            assert_eq!(rows.len(), entries.len(), "{tab:?}");
+            assert!(entries[st.selected].item().is_some(), "{tab:?}");
+            for (i, (entry, row)) in entries.iter().zip(&rows).enumerate() {
+                assert_eq!(entry.item().is_none(), row.is_header, "{tab:?} row {i}");
+                if let Some(id) = entry.item() {
+                    assert_eq!(
+                        row.bar.is_some(),
+                        is_slider_item(id),
+                        "{tab:?} {}",
+                        row.label
+                    );
                 }
             }
+            let item_count = entries.iter().filter(|e| e.item().is_some()).count();
+            let start = st.selected;
+            for _ in 0..item_count {
+                st.move_selection(1);
+                assert!(entries[st.selected].item().is_some(), "{tab:?}");
+            }
+            assert_eq!(st.selected, start, "{tab:?} wrap down");
+            for _ in 0..item_count {
+                st.move_selection(-1);
+                assert!(entries[st.selected].item().is_some(), "{tab:?}");
+            }
+            assert_eq!(st.selected, start, "{tab:?} wrap up");
+        }
+    }
+
+    #[test]
+    fn ui_and_text_scale_linearly_at_4k_on_both_pengvin_and_windows_hosts() {
+        use std::mem::MaybeUninit;
+
+        struct MockMeasure {
+            base_h: f32,
+        }
+        unsafe extern "C" fn mock_measure(
+            ctx: usize,
+            text: Utf8,
+            scale: f32,
+            out_w: *mut f32,
+            out_h: *mut f32,
+        ) {
+            let m = unsafe { &*(ctx as *const MockMeasure) };
+            let chars = unsafe { text.text(256) }.map_or(0, |s| s.chars().count()) as f32;
+            let h = m.base_h * scale;
+            unsafe {
+                if !out_w.is_null() {
+                    *out_w = chars * h * 0.6;
+                }
+                if !out_h.is_null() {
+                    *out_h = h;
+                }
+            }
+        }
+        fn make_ov(w: f32, h: f32, mock: &MockMeasure) -> Overlay {
+            let mut ov = MaybeUninit::<Overlay>::zeroed();
+            let p = ov.as_mut_ptr();
+            unsafe {
+                (*p).ctx = std::ptr::from_ref(mock) as usize;
+                (*p).width = w;
+                (*p).height = h;
+                (*p).measure = mock_measure;
+                ov.assume_init()
+            }
+        }
+
+        for (w, h, atlas_h, want_s) in [
+            (1920.0, 1080.0, 12.0, 1.0),
+            (2560.0, 1440.0, 17.0, 1440.0 / 1080.0),
+            (3840.0, 2160.0, 26.0, 2.0),
+        ] {
+            let mock = MockMeasure { base_h: atlas_h };
+            let ov = make_ov(w, h, &mock);
+            let s = ui_scale(&ov);
+            assert!((s - want_s).abs() < 1e-4, "{w}x{h} s={s}");
+            let ts = text_unit_scale(&ov, s);
+            let (_, rendered_h) = measure_text(&ov, "Hg", ts);
+            assert!(
+                (rendered_h - 13.0 * s).abs() < 0.2,
+                "PengVIn {w}x{h}: rendered_h={rendered_h}, expected {}",
+                13.0 * s
+            );
+            if h >= 2160.0 {
+                assert!((ts - 1.0).abs() <= 0.02, "PengVIn 4K ts={ts}");
+            }
+            for tab in TABS {
+                let entries = tab_entries(tab, None);
+                let layout = PanelLayout::compute(&ov, tab, &entries, 0);
+                assert!(layout.x >= 0.0 && layout.x + layout.panel_w <= w + 0.5);
+                assert!(layout.y >= 0.0 && layout.y + layout.panel_h <= h + 0.5);
+            }
+        }
+
+        for (w, h, want_s) in [
+            (1920.0, 1080.0, 1.0),
+            (2560.0, 1440.0, 1440.0 / 1080.0),
+            (3840.0, 2160.0, 2.0),
+        ] {
+            let mock = MockMeasure { base_h: 16.1 };
+            let ov = make_ov(w, h, &mock);
+            let s = ui_scale(&ov);
+            let ts = text_unit_scale(&ov, s);
+            let (_, rendered_h) = measure_text(&ov, "Hg", ts);
+            assert!(
+                (rendered_h - 13.0 * want_s).abs() < 0.2,
+                "Windows {w}x{h}: rendered_h={rendered_h}"
+            );
         }
     }
 
@@ -4545,7 +5329,6 @@ mod tests {
         let mut c = Config::default();
         BindTarget::ShiftUpPad.assign(&mut c, pad::X);
         assert_eq!((c.manual_up, c.manual_down), (pad::X, pad::B));
-        // The speedometer combo keeps its own B.
         assert_eq!(c.manual_hud_cycle, pad::B);
         BindTarget::ShiftDownKey.assign(&mut c, u32::from(b'0'));
         assert_eq!(c.manual_key_down, b'0');
@@ -4553,7 +5336,6 @@ mod tests {
         BindTarget::HoldPad.assign(&mut c, pad::RB);
         assert_eq!((c.manual_hands_off, c.menu_button), (pad::RB, pad::DOWN));
 
-        // Left / right skips buttons already in use and can always reach OFF.
         let mut seen = Vec::new();
         loop {
             BindTarget::ClutchPad.cycle(&mut c, 1);
@@ -4580,12 +5362,15 @@ mod tests {
         {
             let mut st = state();
             st.reset_inputs();
-            st.tab = Tab::Controls;
-            st.selected = BindTarget::RepairPad as usize;
+            st.select_tab(Tab::Controls);
+            st.selected = st
+                .entries()
+                .iter()
+                .position(|&e| e == RowKind::Item(ItemId::Bind(BindTarget::RepairPad)))
+                .unwrap();
             adjust_selected(&mut st, 0, true, start);
             assert_eq!(st.binding, Some(BindTarget::RepairPad));
         }
-        // A opened the bind and is still held, then View cancels it.
         press(pad::A, 16);
         press(0, 32);
         press(pad::VIEW, 48);
@@ -4597,7 +5382,6 @@ mod tests {
         press(pad::VIEW, 56);
         assert_eq!(state().binding, None);
 
-        // The hold button alone changes nothing; pressed as a combo, the other button is bound.
         press(0, 64);
         state().begin_bind(BindTarget::RepairPad);
         press(0, 80);
@@ -4609,7 +5393,6 @@ mod tests {
         assert_eq!(config::snapshot().repair_button, pad::LS);
         assert_eq!(config::snapshot().manual_hands_off, before.manual_hands_off);
 
-        // LB binds, and holding it must not change tab.
         press(0, 128);
         state().begin_bind(BindTarget::RepairPad);
         press(0, 144);
@@ -4621,7 +5404,7 @@ mod tests {
         assert!(is_open());
 
         config::update_live(|c| *c = before, false);
-        state().tab = Tab::Hud;
+        state().select_tab(Tab::CamFov);
         close_if_open();
     }
 }

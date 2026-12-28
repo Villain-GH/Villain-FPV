@@ -497,7 +497,7 @@ fn draw_dial_canvas(
         gauges,
         colors: s.colors,
     };
-    let k = (ui_scale * 0.90).clamp(0.45, 2.5);
+    let k = (ui_scale * 0.90).clamp(0.45, 4.5);
     let k_bits = k.to_bits();
 
     let needs_render = match s.canvas.as_ref() {
@@ -573,6 +573,7 @@ fn draw_gear_only(
     let (x, y) = position_rect(ov.width, ov.height, w, h, s, pos_x, pos_y);
     let a = opacity.clamp(0.1, 1.0);
     let fade = |col: [f32; 4]| [col[0], col[1], col[2], col[3] * a];
+    let ts = crate::overlay_menu::text_unit_scale(ov, s);
     let alert = r.gearbox.is_some_and(|g| g.refused || g.stalled);
 
     let border = if alert {
@@ -607,7 +608,7 @@ fn draw_gear_only(
         x + w * 0.5,
         y + 8.0 * s,
         &gear_text(r),
-        2.15 * s,
+        2.15 * ts,
         fade(g_col),
         1,
     );
@@ -631,7 +632,7 @@ fn draw_gear_only(
             x + w * 0.5,
             y + 47.0 * s,
             tag,
-            0.72 * s,
+            0.72 * ts,
             fade(tag_col),
             1,
         );
@@ -704,6 +705,7 @@ fn draw_man6(
     let pad = 10.0 * s;
     let a = opacity.clamp(0.1, 1.0);
     let fade = |col: [f32; 4]| [col[0], col[1], col[2], col[3] * a];
+    let ts = crate::overlay_menu::text_unit_scale(ov, s);
 
     unsafe {
         (ov.rect)(ov.ctx, x, y, w, h, 0.05, 0.06, 0.08, 0.82 * a, 8.0 * s);
@@ -733,7 +735,7 @@ fn draw_man6(
         x + pad,
         y + 8.0 * s,
         &gear_text(r),
-        1.35 * s,
+        1.35 * ts,
         fade(g_col),
         0,
     );
@@ -755,7 +757,7 @@ fn draw_man6(
             x + 42.0 * s,
             y + 11.0 * s,
             mode,
-            0.82 * s,
+            0.82 * ts,
             fade(m_col),
             0,
         );
@@ -765,7 +767,7 @@ fn draw_man6(
             x + w - pad,
             y + 11.0 * s,
             &rpm_s,
-            0.85 * s,
+            0.85 * ts,
             fade([0.85, 0.90, 0.96, 0.95]),
             2,
         );
@@ -777,7 +779,7 @@ fn draw_man6(
         x + pad,
         y + 36.0 * s,
         &format!("{spd:>3}"),
-        1.40 * s,
+        1.40 * ts,
         fade([0.96, 0.98, 1.0, 1.0]),
         0,
     );
@@ -786,7 +788,7 @@ fn draw_man6(
         x + 74.0 * s,
         y + 44.0 * s,
         units.label(),
-        0.85 * s,
+        0.85 * ts,
         fade(rgb_f(colors.low, [0.36, 0.88, 0.52, 0.95])),
         0,
     );
@@ -872,7 +874,7 @@ fn draw_man6(
     if let Some(strip) = odometer {
         bar_y += 14.0 * s;
         let col = fade([0.69, 0.72, 0.78, 0.95]);
-        draw_text(ov, bar_x, bar_y, "ODO", 0.72 * s, col, 0);
+        draw_text(ov, bar_x, bar_y, "ODO", 0.72 * ts, col, 0);
         let (sw, sh) = (strip.w as f32, strip.h as f32);
         let (sx, sy) = ((bar_x + bar_w - sw).round(), (bar_y - 1.5 * s).round());
         unsafe { (ov.canvas_draw)(ov.ctx, strip.id, sx, sy, sw, sh, 1.0, 1.0, 1.0, a) };
@@ -881,14 +883,14 @@ fn draw_man6(
 
     let mut draw_bar = |label: &str, lvl: f32, col: [f32; 4]| {
         bar_y += 14.0 * s;
-        draw_text(ov, bar_x, bar_y, label, 0.72 * s, fade(col), 0);
+        draw_text(ov, bar_x, bar_y, label, 0.72 * ts, fade(col), 0);
         let pct = format!("{}%", (lvl * 100.0).round() as u32);
         draw_text(
             ov,
             bar_x + bar_w,
             bar_y,
             &pct,
-            0.72 * s,
+            0.72 * ts,
             fade([0.94, 0.96, 0.98, 0.95]),
             2,
         );

@@ -246,6 +246,15 @@ pub fn current_vehicle_seat() -> Option<(VehicleClass, u32)> {
     unsafe { game::player_vehicle_seat_identity(base) }
 }
 
+/// True while the player is inside a boat or watercraft (`VEH_TYPE_BOAT` or `VEH_TYPE_KAYAK`).
+pub fn in_watercraft(base: usize) -> bool {
+    if base == 0 {
+        return false;
+    }
+    unsafe { game::player_vehicle_seat_identity(base) }
+        .is_some_and(|(class, _)| class.is_watercraft())
+}
+
 /// The vehicle's own camera position, in use or not.
 pub fn saved_vehicle_eye(model_hash: u32) -> Option<SavedEye> {
     if model_hash == 0 {

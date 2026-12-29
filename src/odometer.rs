@@ -213,14 +213,18 @@ pub fn add(speed_mps: f32, dt_secs: f32) {
 }
 
 /// What the speedometer's odometer shows.
-pub fn reading(units: SpeedoUnits, per_vehicle: bool, realism: bool) -> Odometer {
-    at(book().metres(per_vehicle, realism), units)
+pub fn reading(units: SpeedoUnits, knots: bool, per_vehicle: bool, realism: bool) -> Odometer {
+    at(book().metres(per_vehicle, realism), units, knots)
 }
 
-fn at(metres: f64, units: SpeedoUnits) -> Odometer {
-    let (per_metre, unit) = match units {
-        SpeedoUnits::Kmh => (0.001, "KM"),
-        SpeedoUnits::Mph | SpeedoUnits::Off => (1.0 / 1609.344, "MI"),
+fn at(metres: f64, units: SpeedoUnits, knots: bool) -> Odometer {
+    let (per_metre, unit) = if knots && units != SpeedoUnits::Off {
+        (1.0 / 1852.0, "NM")
+    } else {
+        match units {
+            SpeedoUnits::Kmh => (0.001, "KM"),
+            SpeedoUnits::Mph | SpeedoUnits::Off => (1.0 / 1609.344, "MI"),
+        }
     };
     let steps = metres * per_metre * 10.0 * f64::from(STEPS);
     Odometer {
@@ -336,18 +340,23 @@ mod tests {
 
     #[test]
     fn reads_tenths_in_the_chosen_units_and_rolls_over() {
-        let tenths = |metres, units| {
-            let odo = at(metres, units);
+        let tenths = |metres, units, knots| {
+            let odo = at(metres, units, knots);
             (odo.steps / u64::from(STEPS), odo.unit)
         };
-        assert_eq!(tenths(0.0, SpeedoUnits::Mph), (0, "MI"));
-        assert_eq!(tenths(1_609.4, SpeedoUnits::Mph), (10, "MI"));
-        assert_eq!(tenths(12_345_678.0, SpeedoUnits::Kmh), (123_456, "KM"));
+        assert_eq!(tenths(0.0, SpeedoUnits::Mph, false), (0, "MI"));
+        assert_eq!(tenths(1_609.4, SpeedoUnits::Mph, false), (10, "MI"));
+        assert_eq!(tenths(1_852.0, SpeedoUnits::Mph, true), (10, "NM"));
+        assert_eq!(tenths(1_852.0, SpeedoUnits::Kmh, true), (10, "NM"));
         assert_eq!(
-            tenths(1_000_000_150.0, SpeedoUnits::Kmh),
+            tenths(12_345_678.0, SpeedoUnits::Kmh, false),
+            (123_456, "KM")
+        );
+        assert_eq!(
+            tenths(1_000_000_150.0, SpeedoUnits::Kmh, false),
             (10_000_001, "KM")
         );
-        assert_eq!(tenths(10_000_000_150.0, SpeedoUnits::Kmh), (1, "KM"));
+        assert_eq!(tenths(10_000_000_150.0, SpeedoUnits::Kmh, false), (1, "KM"));
     }
 
     #[test]

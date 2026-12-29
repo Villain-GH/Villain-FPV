@@ -40,6 +40,7 @@ struct Reading {
     forward: Option<f32>,
     gearbox: Option<GearboxShown>,
     reversing: bool,
+    in_watercraft: bool,
     nos: Option<f32>,
     fuel: Option<Tank>,
 }
@@ -56,6 +57,7 @@ const DEMO: Reading = Reading {
         stalled: false,
     }),
     reversing: false,
+    in_watercraft: false,
     nos: Some(0.64),
     fuel: Some(Tank {
         level: 0.38,
@@ -83,6 +85,7 @@ struct CanvasCache {
 
 struct State {
     units: SpeedoUnits,
+    boat_knots: bool,
     layout: SpeedoLayout,
     scale: f32,
     opacity: f32,
@@ -107,6 +110,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     units: SpeedoUnits::Mph,
+    boat_knots: false,
     layout: SpeedoLayout::Dial,
     scale: 1.0,
     opacity: 0.80,
@@ -140,6 +144,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 pub fn apply_config(cfg: &Config) {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     s.units = cfg.speedometer;
+    s.boat_knots = cfg.speedometer_boat_knots;
     s.layout = cfg.speedometer_layout;
     s.scale = cfg.speedometer_scale;
     s.opacity = cfg.speedometer_opacity;
@@ -188,32 +193,56 @@ pub fn canvas_origin(screen_w: u32, screen_h: u32, buf_w: u32, buf_h: u32) -> (u
     (ox.min(max_ox), oy.min(max_oy))
 }
 
-impl SpeedoUnits {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayUnits {
+    Off,
+    Mph,
+    Kmh,
+    Knots,
+}
+
+impl DisplayUnits {
+    fn resolve(units: SpeedoUnits, boat_knots: bool, in_watercraft: bool) -> Self {
+        match units {
+            SpeedoUnits::Off => Self::Off,
+            _ if boat_knots && in_watercraft => Self::Knots,
+            SpeedoUnits::Mph => Self::Mph,
+            SpeedoUnits::Kmh => Self::Kmh,
+        }
+    }
+
+    fn is_knots(self) -> bool {
+        matches!(self, Self::Knots)
+    }
+
     fn per_mps(self) -> f32 {
         match self {
-            SpeedoUnits::Mph => 2.236_936,
-            SpeedoUnits::Kmh => 3.6,
-            SpeedoUnits::Off => 0.0,
+            Self::Mph => 2.236_936,
+            Self::Kmh => 3.6,
+            Self::Knots => 3600.0 / 1852.0,
+            Self::Off => 0.0,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            SpeedoUnits::Mph => "MPH",
-            SpeedoUnits::Kmh => "KM/H",
-            SpeedoUnits::Off => "",
+            Self::Mph => "MPH",
+            Self::Kmh => "KM/H",
+            Self::Knots => "KTS",
+            Self::Off => "",
         }
     }
 
     fn speed_scale(self) -> Scale {
-        let top = match self {
-            SpeedoUnits::Mph => 160,
-            SpeedoUnits::Kmh => 260,
-            SpeedoUnits::Off => 160,
+        let (top, step) = match self {
+            Self::Mph => (160, 20),
+            Self::Kmh => (260, 20),
+            Self::Knots => (100, 10),
+            Self::Off => (160, 20),
         };
         Scale {
             top,
-            step: 20,
+            step,
             per: 1,
             red_frac: 0.72,
         }
@@ -269,15 +298,20 @@ fn gear_text(r: &Reading) -> String {
 }
 
 impl State {
-    fn odometer(&self) -> Option<dial::Odometer> {
+    fn odometer(&self, knots: bool) -> Option<dial::Odometer> {
         self.odometer.then(|| {
-            crate::odometer::reading(self.units, self.odometer_per_vehicle, self.odometer_realism)
+            crate::odometer::reading(
+                self.units,
+                knots,
+                self.odometer_per_vehicle,
+                self.odometer_realism,
+            )
         })
     }
 
     /// Brings the odometer's canvas up to date, or returns `None` when it is off.
-    fn odometer_strip(&mut self, ov: &Overlay, ui_scale: f32) -> Option<OdoStrip> {
-        let shown = self.odometer()?;
+    fn odometer_strip(&mut self, ov: &Overlay, ui_scale: f32, knots: bool) -> Option<OdoStrip> {
+        let shown = self.odometer(knots)?;
         let h = (15.0 * ui_scale).round().max(8.0) as u32;
         let old = self.odo_strip.take();
         if let Some(strip) = old.filter(|o| o.shown == shown && o.h == h) {
@@ -351,6 +385,7 @@ impl State {
             forward,
             gearbox,
             reversing: manual_gearbox::brake_held(),
+            in_watercraft: crate::drivecam::in_watercraft(base),
             nos: self.nos_seen.then_some(nos),
             fuel: crate::fuel::current(),
         })
@@ -393,9 +428,10 @@ pub fn draw(ov: &Overlay, base: usize) {
     let Some(r) = s.reading else {
         return;
     };
+    let display = DisplayUnits::resolve(s.units, s.boat_knots, r.in_watercraft);
     let (scale, target_val, revs) = match r.gearbox.filter(|g| g.redline_rpm >= 1000) {
         Some(g) => (rpm_scale(g.redline_rpm), g.rpm as f32, true),
-        None => (s.units.speed_scale(), r.speed * s.units.per_mps(), false),
+        None => (display.speed_scale(), r.speed * display.per_mps(), false),
     };
     if s.needle_revs != revs {
         s.needle = target_val;
@@ -410,33 +446,49 @@ pub fn draw(ov: &Overlay, base: usize) {
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
     match s.layout {
-        SpeedoLayout::Dial => {
-            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Classic)
-        }
-        SpeedoLayout::Forza => {
-            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Forza)
-        }
-        SpeedoLayout::Nfs => {
-            draw_dial_canvas(ov, &mut s, &r, scale, frac, ui_scale, DialStyle::Nfs)
-        }
-        SpeedoLayout::Man6 => draw_man6(
+        SpeedoLayout::Dial => draw_dial_canvas(
             ov,
+            &mut s,
             &r,
-            s.units,
-            s.odometer_strip(ov, ui_scale),
-            s.colors,
+            display,
+            scale,
+            frac,
             ui_scale,
-            s.opacity,
-            s.pos_x,
-            s.pos_y,
+            DialStyle::Classic,
         ),
+        SpeedoLayout::Forza => draw_dial_canvas(
+            ov,
+            &mut s,
+            &r,
+            display,
+            scale,
+            frac,
+            ui_scale,
+            DialStyle::Forza,
+        ),
+        SpeedoLayout::Nfs => draw_dial_canvas(
+            ov,
+            &mut s,
+            &r,
+            display,
+            scale,
+            frac,
+            ui_scale,
+            DialStyle::Nfs,
+        ),
+        SpeedoLayout::Man6 => {
+            let strip = s.odometer_strip(ov, ui_scale, display.is_knots());
+            draw_man6(
+                ov, &r, display, strip, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y,
+            )
+        }
         SpeedoLayout::Gear => {
             draw_gear_only(ov, &r, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y)
         }
         SpeedoLayout::Off => {}
     }
     if s.layout != SpeedoLayout::Off {
-        draw_assist_strip(ov, s.units, ui_scale, s.opacity, s.pos_x, s.pos_y);
+        draw_assist_strip(ov, display, ui_scale, s.opacity, s.pos_x, s.pos_y);
     }
 }
 
@@ -444,7 +496,7 @@ pub fn draw(ov: &Overlay, base: usize) {
 /// launch control, jake brake, and soft throttle (hidden completely when none are active).
 fn draw_assist_strip(
     ov: &Overlay,
-    units: SpeedoUnits,
+    units: DisplayUnits,
     ui_scale: f32,
     opacity: f32,
     pos_x: f32,
@@ -595,10 +647,12 @@ fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_dial_canvas(
     ov: &Overlay,
     s: &mut State,
     r: &Reading,
+    display: DisplayUnits,
     scale: Scale,
     frac: f32,
     ui_scale: f32,
@@ -631,9 +685,9 @@ fn draw_dial_canvas(
         needle: (frac * 1000.0).round().clamp(0.0, 1000.0) as u16,
         gear: gear_text(r),
         manual: r.gearbox.map(|g| g.manual),
-        speed: (r.speed * s.units.per_mps()).round().max(0.0) as u32,
-        unit: s.units.label(),
-        odometer: s.odometer(),
+        speed: (r.speed * display.per_mps()).round().max(0.0) as u32,
+        unit: display.label(),
+        odometer: s.odometer(display.is_knots()),
         alert: r.gearbox.is_some_and(|g| g.refused),
         gauges,
         colors: s.colors,
@@ -830,7 +884,7 @@ fn draw_gear_only(
 fn draw_man6(
     ov: &Overlay,
     r: &Reading,
-    units: SpeedoUnits,
+    units: DisplayUnits,
     odometer: Option<OdoStrip>,
     colors: DialColors,
     s: f32,
@@ -1139,5 +1193,33 @@ mod tests {
         let (dx, dy) = position_rect(1920.0, 1080.0, 300.0, 300.0, 1.0, 98.0, 84.0);
         assert!(dx < 1600.0 && dx > 1550.0);
         assert!(dy < 660.0 && dy > 620.0);
+    }
+
+    #[test]
+    fn boat_knots_override_applies_only_on_watercraft_when_enabled() {
+        assert_eq!(
+            DisplayUnits::resolve(SpeedoUnits::Mph, true, true),
+            DisplayUnits::Knots
+        );
+        assert_eq!(
+            DisplayUnits::resolve(SpeedoUnits::Kmh, true, true),
+            DisplayUnits::Knots
+        );
+        assert_eq!(
+            DisplayUnits::resolve(SpeedoUnits::Mph, true, false),
+            DisplayUnits::Mph
+        );
+        assert_eq!(
+            DisplayUnits::resolve(SpeedoUnits::Kmh, false, true),
+            DisplayUnits::Kmh
+        );
+        assert_eq!(
+            DisplayUnits::resolve(SpeedoUnits::Off, true, true),
+            DisplayUnits::Off
+        );
+        assert_eq!(DisplayUnits::Knots.label(), "KTS");
+        assert!((18.52 * DisplayUnits::Knots.per_mps() - 36.0).abs() < 1e-3);
+        let scale = DisplayUnits::Knots.speed_scale();
+        assert_eq!((scale.top, scale.step), (100, 10));
     }
 }

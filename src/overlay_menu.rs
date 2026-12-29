@@ -742,6 +742,7 @@ enum ItemId {
     // HUD
     SpeedoLayout,
     SpeedoUnits,
+    SpeedoBoatKnots,
     SpeedoScale,
     SpeedoOpacity,
     SpeedoX,
@@ -928,6 +929,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Header("SPEEDOMETER"),
             Item(SpeedoLayout),
             Item(SpeedoUnits),
+            Item(SpeedoBoatKnots),
             Item(SpeedoScale),
             Item(SpeedoOpacity),
             Item(SpeedoX),
@@ -3313,6 +3315,13 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoBoatKnots => {
+            config::update_live(
+                |c| c.speedometer_boat_knots = !c.speedometer_boat_knots,
+                false,
+            );
+            cfg_dirty = true;
+        }
         SpeedoScale if dir != 0 => {
             config::update_live(
                 |c| {
@@ -3451,6 +3460,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(
                 |c| {
                     c.speedometer = def.speedometer;
+                    c.speedometer_boat_knots = def.speedometer_boat_knots;
                     c.speedometer_layout = def.speedometer_layout;
                     c.speedometer_scale = def.speedometer_scale;
                     c.speedometer_opacity = def.speedometer_opacity;
@@ -4638,6 +4648,11 @@ fn build_rows(
                 format!("< {} >", cfg.speedometer.as_ini().to_ascii_uppercase()),
                 ValueTone::Normal,
                 false,
+            ),
+            SpeedoBoatKnots => RowRender::toggle(
+                "Boat Speed in Knots",
+                cfg.speedometer_boat_knots,
+                cfg.speedometer == config::SpeedoUnits::Off,
             ),
             SpeedoScale => RowRender::slider(
                 "Scale",
@@ -6033,6 +6048,9 @@ fn item_description(id: ItemId) -> &'static str {
         // HUD
         SpeedoLayout => "Cycles speedometer style: Dial, Forza, NFS, Man6, Gear, or Off.",
         SpeedoUnits => "Speed & odometer display units (MPH, KMH, or OFF).",
+        SpeedoBoatKnots => {
+            "Displays speed in knots (KTS) and odometer in nautical miles (NM) when on boats."
+        }
         SpeedoScale => "Size multiplier for the speedometer overlay.",
         SpeedoOpacity => "Transparency of the speedometer overlay.",
         SpeedoX => "Horizontal screen placement of the speedometer (0% left - 100% right).",

@@ -343,6 +343,7 @@ pub fn button_name(mask: u32) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub speedometer: SpeedoUnits,
+    pub speedometer_boat_knots: bool,
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
     pub speedometer_opacity: f32,
@@ -452,6 +453,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             speedometer: SpeedoUnits::Mph,
+            speedometer_boat_knots: false,
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
             speedometer_opacity: 0.80,
@@ -579,6 +581,11 @@ impl Config {
                     "off" | "0" | "false" | "none" => cfg.speedometer = SpeedoUnits::Off,
                     _ => {}
                 },
+                "speedometer_boat_knots" | "boat_knots" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_boat_knots = b;
+                    }
+                }
                 "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
                     "dial" | "classic" | "verbose" => cfg.speedometer_layout = SpeedoLayout::Dial,
                     "forza" => cfg.speedometer_layout = SpeedoLayout::Forza,
@@ -1456,6 +1463,10 @@ impl Config {
         let updates: Vec<(&str, String)> = vec![
             ("speedometer", cfg.speedometer.as_ini().to_owned()),
             (
+                "speedometer_boat_knots",
+                cfg.speedometer_boat_knots.to_string(),
+            ),
+            (
                 "speedometer_layout",
                 cfg.speedometer_layout.as_ini().to_owned(),
             ),
@@ -1942,6 +1953,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
     path: None,
     current: Config {
         speedometer: SpeedoUnits::Mph,
+        speedometer_boat_knots: false,
         speedometer_layout: SpeedoLayout::Dial,
         speedometer_scale: 1.0,
         speedometer_opacity: 0.80,

@@ -1089,6 +1089,43 @@ pub mod veh_controls {
     const VEH_FIX_RVA: usize = 0x01d1_b1c0;
     const VEH_FIX_PRO: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce];
 
+    // Full wanted + player/vehicle/outfit/map heat + crime-record + law-ped wipe (1.0.2.1):
+    // - 0x0236_7780(player_ped): clears hot-vehicle 0xd state across the world heat pool, calls
+    //   0x0236_79f0(wanted, true) (zeroes wanted score/stars, full-clears all 3 incident slots via
+    //   0x0582_8b60 + 0x02dc_3320, wipes witness/crime maps, robbery sites, search zones +0x1188,
+    //   and recognition map +0x55a0), ends active dispatch/pursuit incidents (0x02dd_4990), clears
+    //   partner/buddy wanted, resets global area/grid slots in [0x0a9e_9058] (0x024d_3200), and
+    //   calms all law peds in CPedPool (0x0236_7bd0).
+    // - 0x02af_50a0(ped, 1): Pool_ReassignEntriesToEntityAndNotify — 0x0236_79f0 skips this while
+    //   wantedLevel >= 1! Calling it unconditionally on player + buddies wipes every entity's +0x58
+    //   heat SwissMap in [0x099a_b288] across all factions, dispatches Entity_ClearResultAndDispatchVolumeEvent
+    //   (removing all red map heat volumes), updates map heat blips (Entity_CollectMapItemsAndDispatchEvents),
+    //   and clears hot-vehicle flag 0x20 + callback 5.
+    // - 0x03eb_8810(ped, 0/1) & 0x03eb_9720(ped): Ped_ClearCrimeRecord (+0x1460/+0x15e0) and
+    //   Ped_EndLawResponse (+0x1760), which 0x0236_7780 does not reset.
+    // - 0x057b_d590(): pushes local-player wanted-cleared UI/audio notification.
+    // - 0x04c0_e620(): CANCEL_ALL_POLICE_REPORTS body (stops scanner chatter).
+    const CLEAR_ALL_WANTED_RVA: usize = 0x0236_7780;
+    const CLEAR_ALL_WANTED_PRO_LO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+    const CLEAR_ALL_WANTED_PRO_HI: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x58];
+    const CLEAR_ENTITY_HEAT_RVA: usize = 0x02af_50a0;
+    const CLEAR_ENTITY_HEAT_PRO_LO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+    const CLEAR_ENTITY_HEAT_PRO_HI: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
+    const CLEAR_CRIME_RECORD_RVA: usize = 0x03eb_8810;
+    const CLEAR_CRIME_RECORD_PRO: [u8; 8] = [0x53, 0x48, 0x83, 0xec, 0x20, 0x89, 0xd3, 0xe8];
+    const END_LAW_RESPONSE_RVA: usize = 0x03eb_9720;
+    const END_LAW_RESPONSE_PRO: [u8; 8] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0x6b, 0x1e];
+    const BUDDY_GROUP_GET_RVA: usize = 0x04f0_2e30;
+    const BUDDY_GROUP_GET_PRO: [u8; 8] = [0x48, 0x83, 0xec, 0x28, 0x89, 0xd0, 0x8b, 0x51];
+    const PED_COMP_BUDDY_GROUP: usize = 0x23;
+    const CLEAR_LOCAL_NOTIFY_RVA: usize = 0x057b_d590;
+    const CLEAR_LOCAL_NOTIFY_PRO: [u8; 5] = [0xe9, 0x0b, 0x00, 0x00, 0x00];
+    const CANCEL_POLICE_REPORTS_RVA: usize = 0x04c0_e620;
+    const CANCEL_POLICE_REPORTS_PRO: [u8; 8] = [0x48, 0x8d, 0x0d, 0xb9, 0x83, 0xde, 0x05, 0xe9];
+    const MAP_HEAT_MGR_RVA: usize = 0x0a9e_9058;
+    const HEAT_POOL_RVA: usize = 0x099a_b288;
+    const PED_POOL_RVA: usize = 0x0abb_6918;
+
     const FP_SET_HEADING_PITCH_RVA: usize = 0x05df_3830;
     const FP_SET_HEADING_PITCH_PRO: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xe0, 0x00];
     const FP_HEADING_CACHE_OFF: usize = 0x4890;
@@ -1115,6 +1152,7 @@ pub mod veh_controls {
         engine_on: bool,
         engine_health: bool,
         veh_fix: bool,
+        clear_wanted: bool,
         fp_heading: bool,
         density: bool,
         detail: bool,
@@ -1167,6 +1205,15 @@ pub mod veh_controls {
                     && check(base, READ_DMG_PART_RVA, READ_DMG_PART_PRO)
                     && check(base, APPLY_DMG_PART_RVA, APPLY_DMG_PART_PRO),
                 veh_fix: check(base, VEH_FIX_RVA, VEH_FIX_PRO),
+                clear_wanted: check(base, CLEAR_ALL_WANTED_RVA, CLEAR_ALL_WANTED_PRO_LO)
+                    && check(base, CLEAR_ALL_WANTED_RVA + 8, CLEAR_ALL_WANTED_PRO_HI)
+                    && check(base, CLEAR_ENTITY_HEAT_RVA, CLEAR_ENTITY_HEAT_PRO_LO)
+                    && check(base, CLEAR_ENTITY_HEAT_RVA + 8, CLEAR_ENTITY_HEAT_PRO_HI)
+                    && check(base, CLEAR_CRIME_RECORD_RVA, CLEAR_CRIME_RECORD_PRO)
+                    && check(base, END_LAW_RESPONSE_RVA, END_LAW_RESPONSE_PRO)
+                    && check(base, BUDDY_GROUP_GET_RVA, BUDDY_GROUP_GET_PRO)
+                    && check5(base, CLEAR_LOCAL_NOTIFY_RVA, CLEAR_LOCAL_NOTIFY_PRO)
+                    && check(base, CANCEL_POLICE_REPORTS_RVA, CANCEL_POLICE_REPORTS_PRO),
                 fp_heading: check(base, FP_SET_HEADING_PITCH_RVA, FP_SET_HEADING_PITCH_PRO),
                 density: check(base, DENSITY_RESET_RVA, DENSITY_RESET_PRO),
                 detail: check(base, SET_DETAIL_RVA, SET_DETAIL_PRO),
@@ -1189,13 +1236,14 @@ pub mod veh_controls {
                     && check5(base, AUDIO_DTOR_RVA, AUDIO_DTOR_PRO),
             };
             crate::log(&format!(
-                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, fp_heading={}, density={}, detail={}, fuel={}, hazards={}, indicators={}, seat={}, electric={}, pedal={}, exhaust={})",
+                "transmission: ECS vehicle controls verified (brake={}, handbrake={}, lights={}, engine_on={}, engine_health={}, repair={}, clear_wanted={}, fp_heading={}, density={}, detail={}, fuel={}, hazards={}, indicators={}, seat={}, electric={}, pedal={}, exhaust={})",
                 v.brake,
                 v.handbrake,
                 v.brake_lights,
                 v.engine_on,
                 v.engine_health,
                 v.veh_fix,
+                v.clear_wanted,
                 v.fp_heading,
                 v.density,
                 v.detail,
@@ -1651,6 +1699,98 @@ pub mod veh_controls {
         unsafe {
             let f: unsafe extern "win64" fn(*mut c_void) = std::mem::transmute(base + VEH_FIX_RVA);
             f(veh_ptr as *mut c_void);
+        }
+        true
+    }
+
+    /// Full wipe of wanted level, player/vehicle/outfit heat, map heat volumes & blips,
+    /// crime records, partner/buddy wanted & heat, active dispatch/search zones, global grid
+    /// slots, law-ped alerts, and police scanner reports. Must be called on the main game thread.
+    pub unsafe fn clear_wanted_full(base: usize) -> bool {
+        if base == 0 || !verified(base).clear_wanted {
+            return false;
+        }
+        let Some(player) =
+            crate::read_mem::<u64>(base + super::LOCAL_PLAYER).filter(|&p| ptr_ok(p))
+        else {
+            return false;
+        };
+        if crate::read_mem::<u8>((player + 0x30) as usize) != Some(super::ENTITY_TYPE_PED) {
+            return false;
+        }
+        // Confirm world pools & managers are initialized before calling into them.
+        if !crate::read_mem::<u64>(base + MAP_HEAT_MGR_RVA).is_some_and(ptr_ok)
+            || !crate::read_mem::<u64>(base + HEAT_POOL_RVA).is_some_and(ptr_ok)
+        {
+            return false;
+        }
+        let Some(ped_pool) = crate::read_mem::<u64>(base + PED_POOL_RVA).filter(|&p| ptr_ok(p))
+        else {
+            return false;
+        };
+        unsafe {
+            let clear_all: unsafe extern "win64" fn(*mut c_void) =
+                std::mem::transmute(base + CLEAR_ALL_WANTED_RVA);
+            let clear_entity_heat: unsafe extern "win64" fn(*mut c_void, u8) =
+                std::mem::transmute(base + CLEAR_ENTITY_HEAT_RVA);
+            let clear_crime_record: unsafe extern "win64" fn(*mut c_void, u8) =
+                std::mem::transmute(base + CLEAR_CRIME_RECORD_RVA);
+            let end_law_response: unsafe extern "win64" fn(*mut c_void) =
+                std::mem::transmute(base + END_LAW_RESPONSE_RVA);
+            let wipe_ped_heat = |ped: u64| {
+                // Unconditionally clear entity/vehicle/map-volume heat (0x0236_79f0 skips this
+                // whenever wantedLevel >= 1) plus LawComponent4A crime-record & response subobjects.
+                clear_entity_heat(ped as *mut c_void, 1);
+                clear_crime_record(ped as *mut c_void, 0);
+                clear_crime_record(ped as *mut c_void, 1);
+                end_law_response(ped as *mut c_void);
+            };
+
+            clear_all(player as *mut c_void);
+            wipe_ped_heat(player);
+
+            // Also run the unconditional heat & crime-record wipe on every buddy/partner ped
+            // in the player's group (Jason/Lucia) in case they had stars >= 1 during clear_all.
+            if let Some(ped_handle) = read::<u32>(player + 0x9c)
+                && let Some((group_comp, _)) =
+                    comp_with_size(base, &super::PED_COMPS, ped_handle, PED_COMP_BUDDY_GROUP)
+            {
+                let get_group: unsafe extern "win64" fn(*mut c_void, i32) -> u64 =
+                    std::mem::transmute(base + BUDDY_GROUP_GET_RVA);
+                let group = get_group(group_comp as *mut c_void, 0);
+                if ptr_ok(group)
+                    && let Some(pool_base) = read::<u64>(ped_pool).filter(|&p| ptr_ok(p))
+                    && let Some(stride) = read::<u32>(ped_pool + 8).filter(|&s| s >= 0xa0)
+                    && let Some(flags_arr) = read::<u64>(ped_pool + 0x28).filter(|&p| ptr_ok(p))
+                    && let Some(valid_mask) = read::<u32>(ped_pool + 0x30)
+                {
+                    let mut off = 0x40u64;
+                    while off < 0xf40 {
+                        if let Some(h) = read::<u32>(group + off)
+                            && h != super::INVALID_HANDLE_IDX
+                        {
+                            let idx = h & 0x1ffff;
+                            if let Some(slot_flags) = read::<u32>(flags_arr + u64::from(idx) * 4)
+                                && (!slot_flags & valid_mask) == 0
+                                && (slot_flags & 0x07fe_0000) == (h & 0xfffe_0000)
+                            {
+                                let buddy = pool_base + u64::from(idx) * u64::from(stride);
+                                if buddy != player && ptr_ok(buddy) {
+                                    wipe_ped_heat(buddy);
+                                }
+                            }
+                        }
+                        off += 0xc0;
+                    }
+                }
+            }
+
+            let notify_local: unsafe extern "win64" fn() =
+                std::mem::transmute(base + CLEAR_LOCAL_NOTIFY_RVA);
+            notify_local();
+            let cancel_reports: unsafe extern "win64" fn() =
+                std::mem::transmute(base + CANCEL_POLICE_REPORTS_RVA);
+            cancel_reports();
         }
         true
     }

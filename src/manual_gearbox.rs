@@ -150,6 +150,7 @@ static KEY_HANDS_OFF: AtomicU32 = AtomicU32::new(pad::DOWN);
 static KEY_HUD_CYCLE: AtomicU32 = AtomicU32::new(pad::B);
 static KEY_MENU_BTN: AtomicU32 = AtomicU32::new(pad::RB);
 static KEY_REPAIR_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_CLEAR_WANTED_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_HAZARDS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_WINDOWS_BTN: AtomicU32 = AtomicU32::new(0);
@@ -165,6 +166,7 @@ static KB_TOGGLE: AtomicU32 = AtomicU32::new(crate::config::key::EQUALS as u32);
 static KB_HUD_CYCLE: AtomicU32 = AtomicU32::new(b'0' as u32);
 static KB_PARK: AtomicU32 = AtomicU32::new(b'P' as u32);
 static KB_REPAIR: AtomicU32 = AtomicU32::new(0);
+static KB_CLEAR_WANTED: AtomicU32 = AtomicU32::new(0);
 static KB_SIG_LEFT: AtomicU32 = AtomicU32::new(0xBC);
 static KB_SIG_RIGHT: AtomicU32 = AtomicU32::new(0xBE);
 static KB_CRUISE: AtomicU32 = AtomicU32::new(b'K' as u32);
@@ -377,6 +379,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_HUD_CYCLE.store(cfg.manual_hud_cycle, Relaxed);
     KEY_MENU_BTN.store(cfg.menu_button, Relaxed);
     KEY_REPAIR_BTN.store(cfg.repair_button, Relaxed);
+    KEY_CLEAR_WANTED_BTN.store(cfg.clear_wanted_button, Relaxed);
     KEY_VISOR_BTN.store(cfg.visor_button, Relaxed);
     KEY_HAZARDS_BTN.store(cfg.hazards_button, Relaxed);
     KEY_WINDOWS_BTN.store(cfg.windows_button, Relaxed);
@@ -392,6 +395,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KB_HUD_CYCLE.store(u32::from(cfg.manual_key_hud_cycle), Relaxed);
     KB_PARK.store(u32::from(cfg.manual_key_park), Relaxed);
     KB_REPAIR.store(u32::from(cfg.repair_key), Relaxed);
+    KB_CLEAR_WANTED.store(u32::from(cfg.clear_wanted_key), Relaxed);
     KB_SIG_LEFT.store(u32::from(cfg.signal_left_key), Relaxed);
     KB_SIG_RIGHT.store(u32::from(cfg.signal_right_key), Relaxed);
     KB_CRUISE.store(u32::from(cfg.cruise_key), Relaxed);
@@ -907,6 +911,8 @@ struct PadSide {
     menu_ours: bool,
     repair_was_down: bool,
     repair_ours: bool,
+    clear_wanted_was_down: bool,
+    clear_wanted_ours: bool,
     visor_was_down: bool,
     visor_ours: bool,
     /// Hazards, windows, fuel, left signal, right signal, cruise.
@@ -930,6 +936,8 @@ impl PadSide {
             menu_ours: false,
             repair_was_down: false,
             repair_ours: false,
+            clear_wanted_was_down: false,
+            clear_wanted_ours: false,
             visor_was_down: false,
             visor_ours: false,
             extra_was_down: [false; 6],
@@ -948,6 +956,7 @@ struct StepOut {
     hud_cycled: bool,
     menu_toggled: bool,
     repair_triggered: bool,
+    clear_wanted_triggered: bool,
     visor_toggled: bool,
     /// Hazards, windows, fuel, left signal, right signal, cruise.
     extra: [bool; 6],
@@ -968,6 +977,7 @@ fn step(
     hud_cycle_mask: u32,
     menu_btn_mask: u32,
     repair_btn_mask: u32,
+    clear_wanted_btn_mask: u32,
     visor_btn_mask: u32,
     extra_masks: [u32; 6],
     can_open_menu: bool,
@@ -980,6 +990,7 @@ fn step(
     let mut hud_cycled = false;
     let mut menu_toggled = false;
     let mut repair_triggered = false;
+    let mut clear_wanted_triggered = false;
     let mut visor_toggled = false;
     let mut extra = [false; 6];
 
@@ -1035,6 +1046,19 @@ fn step(
     side.repair_was_down = repair_down;
     if side.repair_ours {
         out &= !repair_btn_mask;
+    }
+
+    // Hold hands_off (DOWN) + press clear_wanted_btn triggers full wanted/heat wipe anywhere in play.
+    let cw_down = clear_wanted_btn_mask != 0 && (buttons & clear_wanted_btn_mask != 0);
+    if side.clear_wanted_ours {
+        side.clear_wanted_ours = cw_down;
+    } else if cw_down && !side.clear_wanted_was_down && hands_off && can_open_menu {
+        side.clear_wanted_ours = true;
+        clear_wanted_triggered = true;
+    }
+    side.clear_wanted_was_down = cw_down;
+    if side.clear_wanted_ours {
+        out &= !clear_wanted_btn_mask;
     }
 
     // Hold hands_off (DOWN) in a vehicle + press visor_btn flips the seat sunvisor (latched).
@@ -1098,6 +1122,7 @@ fn step(
             hud_cycled,
             menu_toggled,
             repair_triggered,
+            clear_wanted_triggered,
             visor_toggled,
             extra,
         };
@@ -1205,6 +1230,7 @@ fn step(
         hud_cycled,
         menu_toggled,
         repair_triggered,
+        clear_wanted_triggered,
         visor_toggled,
         extra,
     }
@@ -1344,6 +1370,7 @@ pub fn filter_pad(
     let hud_cycle_mask = KEY_HUD_CYCLE.load(Relaxed);
     let menu_btn_mask = KEY_MENU_BTN.load(Relaxed);
     let repair_btn_mask = KEY_REPAIR_BTN.load(Relaxed);
+    let clear_wanted_btn_mask = KEY_CLEAR_WANTED_BTN.load(Relaxed);
     let visor_btn_mask = KEY_VISOR_BTN.load(Relaxed);
     let shift_enabled = pad_shifts_enabled() && is_driver;
 
@@ -1362,6 +1389,7 @@ pub fn filter_pad(
         hud_cycle_mask,
         menu_btn_mask,
         repair_btn_mask,
+        clear_wanted_btn_mask,
         visor_btn_mask,
         [
             KEY_HAZARDS_BTN.load(Relaxed),
@@ -1383,6 +1411,9 @@ pub fn filter_pad(
     }
     if so.repair_triggered {
         crate::fov::queue_repair_vehicle();
+    }
+    if so.clear_wanted_triggered {
+        crate::fov::queue_clear_wanted();
     }
     if so.visor_toggled {
         crate::mirrors::toggle_seat_visor();
@@ -1544,6 +1575,7 @@ struct KeyboardSide {
     last_hud: bool,
     last_park: bool,
     last_repair: bool,
+    last_clear_wanted: bool,
     last_sig_l: bool,
     last_sig_r: bool,
     last_cruise: bool,
@@ -1563,6 +1595,7 @@ impl KeyboardSide {
             last_hud: false,
             last_park: false,
             last_repair: false,
+            last_clear_wanted: false,
             last_sig_l: false,
             last_sig_r: false,
             last_cruise: false,
@@ -1584,6 +1617,9 @@ pub fn captures_key(vk: u8) -> bool {
     let menu = crate::shop::open() || !crate::drivecam::unpaused();
     if menu {
         return false;
+    }
+    if vk == KB_CLEAR_WANTED.load(Relaxed) as u8 {
+        return true;
     }
     let in_any_veh = in_any_vehicle();
     if in_any_veh && (vk == KB_HUD_CYCLE.load(Relaxed) as u8 || vk == KB_REPAIR.load(Relaxed) as u8)
@@ -1639,6 +1675,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let vk_hud = KB_HUD_CYCLE.load(Relaxed) as u8;
     let vk_park = KB_PARK.load(Relaxed) as u8;
     let vk_repair = KB_REPAIR.load(Relaxed) as u8;
+    let vk_clear_wanted = KB_CLEAR_WANTED.load(Relaxed) as u8;
     let vk_sig_l = KB_SIG_LEFT.load(Relaxed) as u8;
     let vk_sig_r = KB_SIG_RIGHT.load(Relaxed) as u8;
     let vk_cruise = KB_CRUISE.load(Relaxed) as u8;
@@ -1652,6 +1689,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let hud_now = has(vk_hud);
     let park_now = has(vk_park);
     let repair_now = has(vk_repair);
+    let clear_wanted_now = has(vk_clear_wanted);
     let sig_l_now = has(vk_sig_l);
     let sig_r_now = has(vk_sig_r);
     let cruise_now = has(vk_cruise);
@@ -1689,6 +1727,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     let hud_edge = hud_now && !kb.last_hud;
     let park_edge = park_now && !kb.last_park;
     let repair_edge = repair_now && !kb.last_repair;
+    let clear_wanted_edge = clear_wanted_now && !kb.last_clear_wanted;
     let sig_l_edge = sig_l_now && !kb.last_sig_l;
     let sig_r_edge = sig_r_now && !kb.last_sig_r;
     let cruise_edge = cruise_now && !kb.last_cruise;
@@ -1700,6 +1739,7 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     kb.last_hud = hud_now;
     kb.last_park = park_now;
     kb.last_repair = repair_now;
+    kb.last_clear_wanted = clear_wanted_now;
     kb.last_sig_l = sig_l_now;
     kb.last_sig_r = sig_r_now;
     kb.last_cruise = cruise_now;
@@ -1721,6 +1761,13 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> [u
     f32_store(&KB_SOFT_CAP_BITS, kb_soft_cap.unwrap_or(f32::NAN));
     if kb_soft_cap.is_some() {
         SOFT_THROTTLE_BADGE.store(true, Relaxed);
+    }
+
+    if clear_wanted_edge && !menu {
+        crate::fov::queue_clear_wanted();
+    }
+    if clear_wanted_now && !menu {
+        push_strip(vk_clear_wanted);
     }
 
     if repair_edge && in_any_veh {
@@ -3464,6 +3511,7 @@ mod tests {
                 pad::B,
                 pad::RB,
                 pad::Y,
+                pad::X,
                 pad::LB,
                 [pad::RS, pad::LS, pad::UP, 0, 0, 0],
                 true,
@@ -3616,6 +3664,7 @@ mod tests {
                 pad::RB,
                 0,
                 0,
+                0,
                 [0; 6],
                 true,
             )
@@ -3692,5 +3741,64 @@ mod tests {
         IN_LAND_VEH.store(prev_land, Relaxed);
         KB_REPAIR.store(prev_rep, Relaxed);
         KB_HUD_CYCLE.store(prev_hud, Relaxed);
+    }
+
+    #[test]
+    fn clear_wanted_hotkey_works_on_foot_and_in_vehicle() {
+        let t = Instant::now();
+        let mut side = PadSide::new();
+        let run = |side: &mut PadSide, btns: u32, dt_ms: u64, in_car: bool, in_any_veh: bool| {
+            step(
+                side,
+                btns,
+                t + Duration::from_millis(dt_ms),
+                in_car,
+                in_any_veh,
+                false,
+                true,
+                false,
+                (pad::B, pad::X),
+                pad::DOWN,
+                pad::B,
+                pad::RB,
+                0,
+                pad::Y,
+                0,
+                [0; 6],
+                true,
+            )
+        };
+
+        // On foot: DOWN + Y fires once and swallows Y until released.
+        let _ = run(&mut side, pad::DOWN, 0, false, false);
+        let c1 = run(&mut side, pad::DOWN | pad::Y, 20, false, false);
+        assert!(c1.clear_wanted_triggered);
+        assert_eq!(c1.buttons & pad::Y, 0);
+        let c2 = run(&mut side, pad::DOWN | pad::Y, 40, false, false);
+        assert!(!c2.clear_wanted_triggered);
+        assert_eq!(c2.buttons & pad::Y, 0);
+        let c3 = run(&mut side, pad::Y, 60, false, false);
+        assert!(!c3.clear_wanted_triggered);
+        assert_eq!(c3.buttons & pad::Y, 0);
+        let _ = run(&mut side, 0, 80, false, false);
+
+        // In vehicle: DOWN + Y also fires once.
+        let _ = run(&mut side, pad::DOWN, 120, true, true);
+        let c4 = run(&mut side, pad::DOWN | pad::Y, 140, true, true);
+        assert!(c4.clear_wanted_triggered);
+        assert_eq!(c4.buttons & pad::Y, 0);
+        let _ = run(&mut side, 0, 160, true, true);
+
+        // Keyboard hotkey works on foot (IN_ANY_VEH == 0).
+        let _guard = crate::overlay_menu::TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let prev_any = IN_ANY_VEH.swap(0, Relaxed);
+        let prev_cw = KB_CLEAR_WANTED.swap(b'C' as u32, Relaxed);
+        let stripped = filter_keyboard(b"C", false, t + Duration::from_millis(200));
+        assert!(stripped.contains(&b'C'));
+        let _ = filter_keyboard(&[], false, t + Duration::from_millis(220));
+        IN_ANY_VEH.store(prev_any, Relaxed);
+        KB_CLEAR_WANTED.store(prev_cw, Relaxed);
     }
 }

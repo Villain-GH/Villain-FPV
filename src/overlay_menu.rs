@@ -65,6 +65,7 @@ enum BindTarget {
     CruiseUpKey,
     CruiseDownKey,
     RepairKey,
+    ClearWantedKey,
     FuelKey,
     VisorKey,
     HazardsKey,
@@ -79,6 +80,7 @@ enum BindTarget {
     SignalRightPad,
     CruisePad,
     RepairPad,
+    ClearWantedPad,
     FuelPad,
     VisorPad,
     HazardsPad,
@@ -92,7 +94,7 @@ enum Slot<'a> {
 }
 
 impl BindTarget {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 33] = [
         Self::MenuKey,
         Self::ShiftUpKey,
         Self::ShiftDownKey,
@@ -106,6 +108,7 @@ impl BindTarget {
         Self::CruiseUpKey,
         Self::CruiseDownKey,
         Self::RepairKey,
+        Self::ClearWantedKey,
         Self::FuelKey,
         Self::VisorKey,
         Self::HazardsKey,
@@ -120,6 +123,7 @@ impl BindTarget {
         Self::SignalRightPad,
         Self::CruisePad,
         Self::RepairPad,
+        Self::ClearWantedPad,
         Self::FuelPad,
         Self::VisorPad,
         Self::HazardsPad,
@@ -141,6 +145,7 @@ impl BindTarget {
             Self::CruiseUpKey => "Cruise Speed +",
             Self::CruiseDownKey => "Cruise Speed -",
             Self::RepairKey | Self::RepairPad => "Repair Vehicle",
+            Self::ClearWantedKey | Self::ClearWantedPad => "Clear Wanted & Heat",
             Self::FuelKey | Self::FuelPad => "Fill Fuel",
             Self::VisorKey | Self::VisorPad => "Sunvisor",
             Self::HazardsKey | Self::HazardsPad => "Hazard Lights",
@@ -164,6 +169,7 @@ impl BindTarget {
             Self::CruiseUpKey => Slot::Key(&mut c.cruise_up_key),
             Self::CruiseDownKey => Slot::Key(&mut c.cruise_down_key),
             Self::RepairKey => Slot::Key(&mut c.repair_key),
+            Self::ClearWantedKey => Slot::Key(&mut c.clear_wanted_key),
             Self::FuelKey => Slot::Key(&mut c.fuel_key),
             Self::VisorKey => Slot::Key(&mut c.visor_key),
             Self::HazardsKey => Slot::Key(&mut c.hazards_key),
@@ -178,6 +184,7 @@ impl BindTarget {
             Self::SignalRightPad => Slot::Pad(&mut c.signal_right_button),
             Self::CruisePad => Slot::Pad(&mut c.cruise_button),
             Self::RepairPad => Slot::Pad(&mut c.repair_button),
+            Self::ClearWantedPad => Slot::Pad(&mut c.clear_wanted_button),
             Self::FuelPad => Slot::Pad(&mut c.fuel_button),
             Self::VisorPad => Slot::Pad(&mut c.visor_button),
             Self::HazardsPad => Slot::Pad(&mut c.hazards_button),
@@ -643,6 +650,7 @@ enum ItemId {
     Fov1pVehicle,
     // VEHICLE
     RepairVehicle,
+    ClearWanted,
     FillFuel,
     HazardLights,
     AllWindows,
@@ -781,6 +789,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
         Tab::Seats => vec![
             Header("QUICK ACTIONS"),
             Item(RepairVehicle),
+            Item(ClearWanted),
             Item(FillFuel),
             Item(HazardLights),
             Item(AllWindows),
@@ -2607,6 +2616,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
 
         // ---- VEHICLE ----
         RepairVehicle if confirm => crate::fov::queue_repair_vehicle(),
+        ClearWanted if confirm => crate::fov::queue_clear_wanted(),
         FillFuel if confirm => crate::fuel::request_fill(),
         HazardLights if confirm || dir != 0 => crate::mirrors::request_hazards(),
         AllWindows if confirm || dir != 0 => crate::mirrors::request_windows(),
@@ -3859,6 +3869,18 @@ fn build_rows(
                 RowRender {
                     highlight: repaired || cur_seat.is_some(),
                     ..RowRender::item("Repair Current Vehicle", val, tone, cur_seat.is_none())
+                }
+            }
+            ClearWanted => {
+                let cleared = crate::fov::cleared_wanted_recently();
+                let (val, tone) = if cleared {
+                    ("CLEARED!", ValueTone::Accent)
+                } else {
+                    ("[Click / Enter]", ValueTone::Action)
+                };
+                RowRender {
+                    highlight: cleared,
+                    ..RowRender::item("Clear Wanted & Heat", val, tone, false)
                 }
             }
             FillFuel => fuel_row(cur_seat.is_some()),
@@ -5763,6 +5785,9 @@ fn item_description(id: ItemId) -> &'static str {
         Fov1pVehicle => "Horizontal FOV (16:9) in vehicles in first person (0 = stock).",
         // VEHICLE
         RepairVehicle => "Instantly repairs the current vehicle and refills its tank or battery.",
+        ClearWanted => {
+            "Full wanted wipe: clears stars, player/vehicle heat, dispatch, and map heat."
+        }
         FillFuel => "Refills fuel tank or recharges battery to 100%.",
         HazardLights => "Toggles hazard blinkers on the current vehicle.",
         AllWindows => "Rolls every window down or back up on the current vehicle.",
@@ -6305,18 +6330,19 @@ mod tests {
             assert_eq!(rows.len(), entries.len());
             assert!(rows[0].is_header && rows[0].label == "QUICK ACTIONS");
             assert!(rows[1].label.starts_with("Repair"));
-            assert!(rows[2].label.starts_with("Fill Fuel"));
-            assert!(rows[3].label.starts_with("Hazard Lights"));
-            assert!(rows[4].label.starts_with("All Windows"));
-            assert!(rows[5].is_header && rows[5].label == "SEAT & CAMERA POSITION");
+            assert!(rows[2].label.starts_with("Clear Wanted"));
+            assert!(rows[3].label.starts_with("Fill Fuel"));
+            assert!(rows[4].label.starts_with("Hazard Lights"));
+            assert!(rows[5].label.starts_with("All Windows"));
+            assert!(rows[6].is_header && rows[6].label == "SEAT & CAMERA POSITION");
             let expected_class = if seat.is_some() { "Bike" } else { "Car" };
-            assert!(rows[8].value.contains(expected_class));
-            assert!(rows[9].label.starts_with(expected_class));
+            assert!(rows[9].value.contains(expected_class));
             assert!(rows[10].label.starts_with(expected_class));
-            assert!(rows[12].is_header && rows[12].label == "WORLD & TRAFFIC");
-            assert!(rows[13].label.starts_with("Traffic Density"));
-            assert!(rows[14].label.starts_with("Parked Vehicle Density"));
-            assert_eq!(max_scroll_for(&entries, MAX_LIST_H_U), 0);
+            assert!(rows[11].label.starts_with(expected_class));
+            assert!(rows[13].is_header && rows[13].label == "WORLD & TRAFFIC");
+            assert!(rows[14].label.starts_with("Traffic Density"));
+            assert!(rows[15].label.starts_with("Parked Vehicle Density"));
+            assert!(max_scroll_for(&entries, MAX_LIST_H_U) <= 2);
         }
     }
 

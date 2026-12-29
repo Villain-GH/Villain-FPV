@@ -222,6 +222,8 @@ static TRAFFIC_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static PARKED_DENSITY_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static REPAIR_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_REPAIR_OK_MS: AtomicU64 = AtomicU64::new(0);
+static CLEAR_WANTED_PENDING: AtomicBool = AtomicBool::new(false);
+static LAST_CLEAR_WANTED_MS: AtomicU64 = AtomicU64::new(0);
 static TARGET_DEG: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static ORIG: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
@@ -261,6 +263,17 @@ pub fn queue_repair_vehicle() {
 /// True for 1.5 s after a queued vehicle repair succeeds (for UI button feedback).
 pub fn repaired_recently() -> bool {
     let t = LAST_REPAIR_OK_MS.load(Ordering::Relaxed);
+    t != 0 && (START.elapsed().as_millis() as u64 + 1).saturating_sub(t) < 1500
+}
+
+/// Queues a full wanted + player/vehicle/map heat wipe for execution on the main game thread.
+pub fn queue_clear_wanted() {
+    CLEAR_WANTED_PENDING.store(true, Ordering::Release);
+}
+
+/// True for 1.5 s after a queued full wanted wipe succeeds (for UI button feedback).
+pub fn cleared_wanted_recently() -> bool {
+    let t = LAST_CLEAR_WANTED_MS.load(Ordering::Relaxed);
     t != 0 && (START.elapsed().as_millis() as u64 + 1).saturating_sub(t) < 1500
 }
 
@@ -355,6 +368,12 @@ unsafe fn after(i: usize, cam: usize) {
             crate::mirrors::mark_dirty();
             LAST_REPAIR_OK_MS.store(START.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
             crate::log("vehicle: repaired current vehicle");
+        }
+        if CLEAR_WANTED_PENDING.swap(false, Ordering::AcqRel)
+            && unsafe { crate::drivecam::veh_controls::clear_wanted_full(base) }
+        {
+            LAST_CLEAR_WANTED_MS.store(START.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+            crate::log("wanted: full wanted, heat, and map-heat wipe executed");
         }
     }
     if cam < 0x10000 {

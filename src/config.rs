@@ -358,6 +358,8 @@ pub struct Config {
     pub menu_button: u32,
     pub repair_key: u8,
     pub repair_button: u32,
+    pub clear_wanted_key: u8,
+    pub clear_wanted_button: u32,
     pub fuel_key: u8,
     pub fuel_button: u32,
     pub visor_key: u8,
@@ -453,6 +455,8 @@ impl Default for Config {
             menu_button: pad::RB,
             repair_key: 0,
             repair_button: 0,
+            clear_wanted_key: 0,
+            clear_wanted_button: 0,
             fuel_key: 0,
             fuel_button: 0,
             visor_key: 0,
@@ -642,6 +646,16 @@ impl Config {
                 "repair_button" => {
                     if let Some(b) = parse_pad_or_off(val) {
                         cfg.repair_button = b;
+                    }
+                }
+                "clear_wanted_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.clear_wanted_key = vk;
+                    }
+                }
+                "clear_wanted_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.clear_wanted_button = b;
                     }
                 }
                 "fuel_key" => {
@@ -1384,6 +1398,11 @@ impl Config {
             ("menu_button", button_name(cfg.menu_button).to_owned()),
             ("repair_key", key::name(cfg.repair_key)),
             ("repair_button", button_name(cfg.repair_button).to_owned()),
+            ("clear_wanted_key", key::name(cfg.clear_wanted_key)),
+            (
+                "clear_wanted_button",
+                button_name(cfg.clear_wanted_button).to_owned(),
+            ),
             ("fuel_key", key::name(cfg.fuel_key)),
             ("fuel_button", button_name(cfg.fuel_button).to_owned()),
             ("visor_key", key::name(cfg.visor_key)),
@@ -1924,6 +1943,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         menu_button: pad::RB,
         repair_key: 0,
         repair_button: 0,
+        clear_wanted_key: 0,
+        clear_wanted_button: 0,
         fuel_key: 0,
         fuel_button: 0,
         visor_key: 0,

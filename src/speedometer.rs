@@ -8,11 +8,15 @@ use std::time::{Duration, Instant};
 
 use pengvin_mod::hud::{Overlay, Utf8};
 
-use crate::config::{Config, SpeedoLayout, SpeedoUnits};
+use crate::config::{Config, SpeedoLayout, SpeedoPopupMode, SpeedoUnits};
 use crate::dial::{
     self, Colors as DialColors, Dial, Kind as GaugeKind, Level as GaugeLevel, Style as DialStyle,
 };
 use crate::fuel::Tank;
+use crate::hud_telemetry::{
+    DistUnit, GpsDirections, GpsRouteReader, HudDodge, LampReader, LandingGear, VehicleKind,
+    VehicleLamps, format_distance,
+};
 use crate::manual_gearbox::{self, GEAR_PARK, GEAR_REVERSE, GearboxShown};
 
 const ABOARD: usize = 0x856_87f7;
@@ -86,6 +90,9 @@ struct CanvasCache {
 struct State {
     units: SpeedoUnits,
     boat_knots: bool,
+    lamps_enabled: bool,
+    popup_avoid: SpeedoPopupMode,
+    gps_route_hud: bool,
     layout: SpeedoLayout,
     scale: f32,
     opacity: f32,
@@ -96,12 +103,20 @@ struct State {
     odometer_per_vehicle: bool,
     odometer_realism: bool,
     colors: DialColors,
+    origin_time: Option<Instant>,
     last: Option<Instant>,
     last_draw: Option<Instant>,
     needle: f32,
     needle_revs: bool,
     gearbox: Option<GearboxShown>,
     reading: Option<Reading>,
+    veh_lamps: VehicleLamps,
+    gps_dir: Option<GpsDirections>,
+    lamp_reader: LampReader,
+    hud_dodge: HudDodge,
+    gps_reader: GpsRouteReader,
+    dodge_dx: f32,
+    dodge_dy: f32,
     nos_seen: bool,
     canvas: Option<CanvasCache>,
     odo_strip: Option<OdoStrip>,
@@ -111,6 +126,9 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     units: SpeedoUnits::Mph,
     boat_knots: false,
+    lamps_enabled: true,
+    popup_avoid: SpeedoPopupMode::MoveAway,
+    gps_route_hud: true,
     layout: SpeedoLayout::Dial,
     scale: 1.0,
     opacity: 0.80,
@@ -129,12 +147,34 @@ static STATE: Mutex<State> = Mutex::new(State {
         nos: None,
         fuel: None,
     },
+    origin_time: None,
     last: None,
     last_draw: None,
     needle: 0.0,
     needle_revs: false,
     gearbox: None,
     reading: None,
+    veh_lamps: VehicleLamps {
+        kind: VehicleKind::Road,
+        left_ind: false,
+        right_ind: false,
+        low_beam: false,
+        high_beam: false,
+        has_underglow: false,
+        underglow: false,
+        anchored: false,
+        landing_gear: LandingGear::None,
+        engine_warn: false,
+        engine_critical: false,
+        wheelspin: false,
+        nitrous_active: false,
+    },
+    gps_dir: None,
+    lamp_reader: LampReader::new(),
+    hud_dodge: HudDodge::new(),
+    gps_reader: GpsRouteReader::new(),
+    dodge_dx: 0.0,
+    dodge_dy: 0.0,
     nos_seen: false,
     canvas: None,
     odo_strip: None,
@@ -145,6 +185,9 @@ pub fn apply_config(cfg: &Config) {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     s.units = cfg.speedometer;
     s.boat_knots = cfg.speedometer_boat_knots;
+    s.lamps_enabled = cfg.speedometer_lamps;
+    s.popup_avoid = cfg.speedometer_popup_avoid;
+    s.gps_route_hud = cfg.gps_route_hud;
     s.layout = cfg.speedometer_layout;
     s.scale = cfg.speedometer_scale;
     s.opacity = cfg.speedometer_opacity;
@@ -178,18 +221,40 @@ pub fn position_rect(
     (x, y)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn placed_rect(
+    screen_w: f32,
+    screen_h: f32,
+    w: f32,
+    h: f32,
+    ui_scale: f32,
+    pos_x: f32,
+    pos_y: f32,
+    dodge: (f32, f32),
+) -> (f32, f32) {
+    let (bx, by) = position_rect(screen_w, screen_h, w, h, ui_scale, pos_x, pos_y);
+    (
+        (bx + dodge.0).clamp(0.0, (screen_w - w).max(0.0)),
+        (by + dodge.1).clamp(0.0, (screen_h - h).max(0.0)),
+    )
+}
+
 /// Computes the top-left `(ox, oy)` for a `buf_w x buf_h` sub-region canvas (Windows DX12 overlay)
 /// so the configured `(speedometer_x, speedometer_y)` always falls inside the sub-region.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn canvas_origin(screen_w: u32, screen_h: u32, buf_w: u32, buf_h: u32) -> (u32, u32) {
-    let (pos_x, pos_y) = {
+    let (pos_x, pos_y, dx, dy) = {
         let s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        (s.pos_x, s.pos_y)
+        (s.pos_x, s.pos_y, s.dodge_dx, s.dodge_dy)
     };
     let max_ox = screen_w.saturating_sub(buf_w);
     let max_oy = screen_h.saturating_sub(buf_h);
-    let ox = ((max_ox as f32) * (pos_x.clamp(0.0, 100.0) / 100.0)).round() as u32;
-    let oy = ((max_oy as f32) * (pos_y.clamp(0.0, 100.0) / 100.0)).round() as u32;
+    let ox = ((max_ox as f32) * (pos_x.clamp(0.0, 100.0) / 100.0) + dx)
+        .round()
+        .clamp(0.0, max_ox as f32) as u32;
+    let oy = ((max_oy as f32) * (pos_y.clamp(0.0, 100.0) / 100.0) + dy)
+        .round()
+        .clamp(0.0, max_oy as f32) as u32;
     (ox.min(max_ox), oy.min(max_oy))
 }
 
@@ -421,11 +486,33 @@ pub fn draw(ov: &Overlay, base: usize) {
         }
     }
     let now = Instant::now();
+    let origin = *s.origin_time.get_or_insert(now);
+    let now_s = now.duration_since(origin).as_secs_f64();
     if s.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
         s.last = Some(now);
         s.reading = s.sample(base, menu_open);
+        if s.reading.is_some() && !s.demo && !menu_open {
+            s.veh_lamps = if s.lamps_enabled {
+                s.lamp_reader.sample(base, now_s)
+            } else {
+                VehicleLamps::default()
+            };
+            if s.popup_avoid != SpeedoPopupMode::Off {
+                s.hud_dodge.sample_ui(base, now_s);
+            }
+            s.gps_dir = if s.gps_route_hud {
+                s.gps_reader.sample(base, now_s)
+            } else {
+                None
+            };
+        } else {
+            s.veh_lamps = VehicleLamps::default();
+            s.gps_dir = None;
+        }
     }
     let Some(r) = s.reading else {
+        s.dodge_dx = 0.0;
+        s.dodge_dy = 0.0;
         return;
     };
     let display = DisplayUnits::resolve(s.units, s.boat_knots, r.in_watercraft);
@@ -433,18 +520,63 @@ pub fn draw(ov: &Overlay, base: usize) {
         Some(g) => (rpm_scale(g.redline_rpm), g.rpm as f32, true),
         None => (display.speed_scale(), r.speed * display.per_mps(), false),
     };
+    let dt = s
+        .last_draw
+        .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32());
     if s.needle_revs != revs {
         s.needle = target_val;
         s.needle_revs = revs;
     } else {
-        let dt = s
-            .last_draw
-            .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32());
         s.needle = ease_needle(s.needle, target_val, dt);
     }
     s.last_draw = Some(now);
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
+    let approx_w = match s.layout {
+        SpeedoLayout::Gear => 78.0 * ui_scale,
+        SpeedoLayout::Man6 => 186.0 * ui_scale,
+        _ => s.canvas.as_ref().map_or(210.0 * ui_scale, |c| c.w as f32),
+    };
+    let approx_h = match s.layout {
+        SpeedoLayout::Gear => 76.0 * ui_scale,
+        SpeedoLayout::Man6 => 110.0 * ui_scale,
+        _ => s.canvas.as_ref().map_or(210.0 * ui_scale, |c| c.h as f32),
+    };
+    let (rest_x, rest_y) = position_rect(
+        ov.width, ov.height, approx_w, approx_h, ui_scale, s.pos_x, s.pos_y,
+    );
+    let dodge = if s.demo || menu_open {
+        s.dodge_dx = 0.0;
+        s.dodge_dy = 0.0;
+        crate::hud_telemetry::DodgeResult {
+            dx: 0.0,
+            dy: 0.0,
+            alpha: 1.0,
+        }
+    } else {
+        let phone = crate::drivecam::phone_active(base);
+        let popup_mode = s.popup_avoid;
+        let d = s.hud_dodge.step(
+            popup_mode,
+            phone,
+            ov.width,
+            ov.height,
+            rest_x,
+            rest_y,
+            approx_w,
+            approx_h,
+            now_s,
+            f64::from(dt),
+        );
+        s.dodge_dx = d.dx;
+        s.dodge_dy = d.dy;
+        d
+    };
+    let eff_opacity = (s.opacity * dodge.alpha).clamp(0.0, 1.0);
+    if eff_opacity < 0.01 {
+        return;
+    }
+    let dodge_off = (dodge.dx, dodge.dy);
     match s.layout {
         SpeedoLayout::Dial => draw_dial_canvas(
             ov,
@@ -455,6 +587,8 @@ pub fn draw(ov: &Overlay, base: usize) {
             frac,
             ui_scale,
             DialStyle::Classic,
+            dodge_off,
+            eff_opacity,
         ),
         SpeedoLayout::Forza => draw_dial_canvas(
             ov,
@@ -465,6 +599,8 @@ pub fn draw(ov: &Overlay, base: usize) {
             frac,
             ui_scale,
             DialStyle::Forza,
+            dodge_off,
+            eff_opacity,
         ),
         SpeedoLayout::Nfs => draw_dial_canvas(
             ov,
@@ -475,56 +611,139 @@ pub fn draw(ov: &Overlay, base: usize) {
             frac,
             ui_scale,
             DialStyle::Nfs,
+            dodge_off,
+            eff_opacity,
         ),
         SpeedoLayout::Man6 => {
             let strip = s.odometer_strip(ov, ui_scale, display.is_knots());
             draw_man6(
-                ov, &r, display, strip, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y,
+                ov,
+                &r,
+                display,
+                strip,
+                s.colors,
+                ui_scale,
+                eff_opacity,
+                s.pos_x,
+                s.pos_y,
+                dodge_off,
             )
         }
-        SpeedoLayout::Gear => {
-            draw_gear_only(ov, &r, s.colors, ui_scale, s.opacity, s.pos_x, s.pos_y)
-        }
+        SpeedoLayout::Gear => draw_gear_only(
+            ov,
+            &r,
+            s.colors,
+            ui_scale,
+            eff_opacity,
+            s.pos_x,
+            s.pos_y,
+            dodge_off,
+        ),
         SpeedoLayout::Off => {}
     }
     if s.layout != SpeedoLayout::Off {
-        draw_assist_strip(ov, display, ui_scale, s.opacity, s.pos_x, s.pos_y);
+        let strip_top = draw_assist_strip(
+            ov,
+            display,
+            s.lamps_enabled.then_some(s.veh_lamps),
+            ui_scale,
+            eff_opacity,
+            s.pos_x,
+            s.pos_y,
+            approx_w,
+            approx_h,
+            dodge_off,
+        );
+        if s.gps_route_hud
+            && let Some(ref gps) = s.gps_dir
+        {
+            draw_gps_strip(
+                ov,
+                gps,
+                display,
+                ui_scale,
+                eff_opacity,
+                s.pos_x,
+                s.pos_y,
+                approx_w,
+                approx_h,
+                dodge_off,
+                strip_top,
+            );
+        }
     }
 }
 
-/// Compact pill strip above the speedometer showing active turn signals, cruise control speed,
-/// launch control, jake brake, and soft throttle (hidden completely when none are active).
+/// Compact pill strip above the speedometer showing active turn signals, vehicle indicator lamps
+/// (headlights, boat underglow/anchor, check engine, wheel slip, landing gear), cruise control,
+/// launch control, jake brake, soft throttle, and physics assist lamps.
+/// Returns the top Y coordinate occupied (or the speedometer's top Y if no pills were drawn).
+#[allow(clippy::too_many_arguments)]
 fn draw_assist_strip(
     ov: &Overlay,
     units: DisplayUnits,
+    veh_lamps: Option<VehicleLamps>,
     ui_scale: f32,
     opacity: f32,
     pos_x: f32,
     pos_y: f32,
-) {
+    box_w: f32,
+    box_h: f32,
+    dodge: (f32, f32),
+) -> f32 {
     let hud = manual_gearbox::assist_hud();
-    let lamps = crate::wheel::physics::active_lamps();
-    if !hud.signal_left
-        && !hud.signal_right
-        && hud.cruise_mps.is_none()
-        && !hud.launch_staged
-        && !hud.launch_active
-        && !hud.jake_active
-        && !hud.soft_throttle
-        && !lamps.abs
-        && !lamps.tcs
-        && !lamps.esp
-        && !lamps.lsd
-        && !lamps.awd
-    {
-        return;
-    }
+    let phys = crate::wheel::physics::active_lamps();
+    let vl = veh_lamps.unwrap_or_default();
+    let sig_l = hud.signal_left || vl.left_ind;
+    let sig_r = hud.signal_right || vl.right_ind;
 
     let blink = (manual_gearbox::ms() / 420).is_multiple_of(2);
-    let mut badges: Vec<(String, [f32; 4])> = Vec::with_capacity(8);
-    if hud.signal_left {
+    let mut badges: Vec<(String, [f32; 4])> = Vec::with_capacity(14);
+    if sig_l {
         let a = if blink { 0.95 } else { 0.25 };
         badges.push(("<".to_owned(), [0.22, 0.96, 0.42, a]));
+    }
+    if veh_lamps.is_some() {
+        match vl.kind {
+            VehicleKind::Road => {
+                if vl.high_beam {
+                    badges.push(("HIGH".to_owned(), [0.45, 0.72, 1.00, 0.96]));
+                } else if vl.low_beam {
+                    badges.push(("LOW".to_owned(), [0.37, 0.88, 0.54, 0.94]));
+                }
+            }
+            VehicleKind::Boat => {
+                if vl.underglow {
+                    badges.push(("GLOW".to_owned(), [0.37, 0.88, 0.54, 0.95]));
+                }
+                if vl.anchored {
+                    badges.push(("ANCHOR".to_owned(), [1.00, 0.79, 0.30, 0.96]));
+                }
+            }
+            VehicleKind::Aircraft => match vl.landing_gear {
+                LandingGear::Down => {
+                    badges.push(("GEAR".to_owned(), [0.37, 0.88, 0.54, 0.95]));
+                }
+                LandingGear::Moving => {
+                    badges.push(("GEAR".to_owned(), [1.00, 0.79, 0.30, 0.96]));
+                }
+                LandingGear::Broken => {
+                    badges.push(("GEAR !".to_owned(), [1.00, 0.32, 0.32, 0.98]));
+                }
+                LandingGear::None | LandingGear::Up => {}
+            },
+        }
+        if vl.engine_critical {
+            badges.push(("ENG".to_owned(), [1.00, 0.30, 0.30, 0.98]));
+        } else if vl.engine_warn {
+            badges.push(("ENG".to_owned(), [1.00, 0.79, 0.30, 0.95]));
+        }
+        if vl.wheelspin && !phys.tcs {
+            badges.push(("SLIP".to_owned(), [1.00, 0.72, 0.24, 0.95]));
+        }
+        if vl.nitrous_active {
+            badges.push(("NOS".to_owned(), [0.35, 0.88, 1.00, 0.98]));
+        }
     }
     if let Some(mps) = hud.cruise_mps {
         let spd = (mps * units.per_mps()).round().max(0.0) as u32;
@@ -541,27 +760,34 @@ fn draw_assist_strip(
     if hud.soft_throttle {
         badges.push(("SOFT".to_owned(), [0.55, 0.82, 1.0, 0.90]));
     }
-    if lamps.abs {
+    if phys.abs {
         badges.push(("ABS".to_owned(), [1.0, 0.82, 0.20, 0.95]));
     }
-    if lamps.tcs {
+    if phys.tcs {
         badges.push(("TCS".to_owned(), [1.0, 0.62, 0.18, 0.95]));
     }
-    if lamps.esp {
+    if phys.esp {
         badges.push(("ESP".to_owned(), [1.0, 0.42, 0.20, 0.95]));
     }
-    if lamps.lsd {
+    if phys.lsd {
         badges.push(("LSD".to_owned(), [0.45, 0.92, 0.68, 0.92]));
     }
-    if lamps.awd {
+    if phys.awd {
         badges.push(("AWD".to_owned(), [0.40, 0.80, 1.0, 0.92]));
     }
-    if hud.signal_right {
+    if sig_r {
         let a = if blink { 0.95 } else { 0.25 };
         badges.push((">".to_owned(), [0.22, 0.96, 0.42, a]));
     }
 
     let s = ui_scale.clamp(0.5, 2.5);
+    let (bx, by) = placed_rect(
+        ov.width, ov.height, box_w, box_h, ui_scale, pos_x, pos_y, dodge,
+    );
+    if badges.is_empty() {
+        return by;
+    }
+
     let ts = crate::overlay_menu::text_unit_scale(ov, s);
     let pill_h = 22.0 * s;
     let gap = 6.0 * s;
@@ -581,13 +807,10 @@ fn draw_assist_strip(
         }
     }
 
-    let approx_w = 210.0 * s;
-    let approx_h = 210.0 * s;
-    let (bx, by) = position_rect(ov.width, ov.height, approx_w, approx_h, s, pos_x, pos_y);
-    let mut x = (bx + (approx_w - total_w) * 0.5)
-        .clamp(8.0 * s, (ov.width - total_w - 8.0 * s).max(8.0 * s));
+    let mut x =
+        (bx + (box_w - total_w) * 0.5).clamp(8.0 * s, (ov.width - total_w - 8.0 * s).max(8.0 * s));
     let y = (by - pill_h - 6.0 * s).max(8.0 * s);
-    let alpha = opacity.clamp(0.1, 1.0);
+    let alpha = opacity.clamp(0.0, 1.0);
 
     for ((txt, col), w) in badges.into_iter().zip(widths) {
         unsafe {
@@ -628,6 +851,214 @@ fn draw_assist_strip(
         );
         x += w + gap;
     }
+    y
+}
+
+/// Turn-by-turn GPS navigation pill drawn above the speedometer / indicator strip.
+#[allow(clippy::too_many_arguments)]
+fn draw_gps_strip(
+    ov: &Overlay,
+    gps: &GpsDirections,
+    units: DisplayUnits,
+    ui_scale: f32,
+    opacity: f32,
+    pos_x: f32,
+    pos_y: f32,
+    box_w: f32,
+    box_h: f32,
+    dodge: (f32, f32),
+    above_y: f32,
+) {
+    let dist_unit = match units {
+        DisplayUnits::Kmh => DistUnit::Metric,
+        DisplayUnits::Knots => DistUnit::Nautical,
+        DisplayUnits::Mph | DisplayUnits::Off => DistUnit::Imperial,
+    };
+    let left_txt = format_distance(gps.left_m, dist_unit);
+    let (primary, secondary) = match gps.next_turn {
+        Some((_, turn_m)) => (format_distance(turn_m, dist_unit), Some(left_txt)),
+        None => (left_txt, None),
+    };
+
+    let s = ui_scale.clamp(0.5, 2.5);
+    let ts = crate::overlay_menu::text_unit_scale(ov, s);
+    let font_big = 15.0 * ts;
+    let font_small = 12.0 * ts;
+    let mut pw = 0.0f32;
+    let mut ph = 0.0f32;
+    unsafe { (ov.measure)(ov.ctx, Utf8::new(&primary), font_big, &mut pw, &mut ph) };
+    let mut sw = 0.0f32;
+    let mut sh = 0.0f32;
+    if let Some(ref sec) = secondary {
+        unsafe { (ov.measure)(ov.ctx, Utf8::new(sec), font_small, &mut sw, &mut sh) };
+    }
+
+    let icon_w = 24.0 * s;
+    let pad_x = 10.0 * s;
+    let gap = 8.0 * s;
+    let pill_h = 30.0 * s;
+    let total_w = (pad_x
+        + icon_w
+        + gap
+        + pw
+        + if secondary.is_some() {
+            gap * 1.4 + sw
+        } else {
+            0.0
+        }
+        + pad_x)
+        .max(116.0 * s);
+
+    let (bx, _) = placed_rect(
+        ov.width, ov.height, box_w, box_h, ui_scale, pos_x, pos_y, dodge,
+    );
+    let x =
+        (bx + (box_w - total_w) * 0.5).clamp(8.0 * s, (ov.width - total_w - 8.0 * s).max(8.0 * s));
+    let y = (above_y - pill_h - 6.0 * s).max(8.0 * s);
+    let alpha = opacity.clamp(0.0, 1.0);
+    let c = gps.color;
+
+    unsafe {
+        (ov.rect)(
+            ov.ctx,
+            x,
+            y,
+            total_w,
+            pill_h,
+            0.05,
+            0.07,
+            0.10,
+            0.82 * alpha,
+            7.0 * s,
+        );
+        (ov.outline)(
+            ov.ctx,
+            x,
+            y,
+            total_w,
+            pill_h,
+            c[0],
+            c[1],
+            c[2],
+            0.85 * alpha,
+            7.0 * s,
+            1.3 * s,
+        );
+    }
+
+    draw_gps_turn_icon(
+        ov,
+        x + pad_x + icon_w * 0.5,
+        y + pill_h * 0.5,
+        18.0 * s,
+        gps.next_turn.map(|(deg, _)| deg),
+        [c[0], c[1], c[2], 0.98 * alpha],
+    );
+
+    let text_x = x + pad_x + icon_w + gap;
+    draw_text(
+        ov,
+        text_x,
+        y + pill_h * 0.5 - ph * 0.5,
+        &primary,
+        font_big,
+        [0.97, 0.98, 1.0, 0.98 * alpha],
+        0,
+    );
+    if let Some(ref sec) = secondary {
+        draw_text(
+            ov,
+            x + total_w - pad_x,
+            y + pill_h * 0.5 - sh * 0.5,
+            sec,
+            font_small,
+            [0.72, 0.76, 0.84, 0.90 * alpha],
+            2,
+        );
+    }
+}
+
+/// Draws a crisp vector turn arrow (left positive: ±45, ±90, ±135, ±180) or destination flag (`None`).
+fn draw_gps_turn_icon(
+    ov: &Overlay,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    turn_deg: Option<i32>,
+    rgba: [f32; 4],
+) {
+    let r = size * 0.5;
+    let thick = (size * 0.14).max(1.8);
+    let seg = |x1: f32, y1: f32, x2: f32, y2: f32| unsafe {
+        (ov.line)(
+            ov.ctx,
+            cx + x1 * r,
+            cy + y1 * r,
+            cx + x2 * r,
+            cy + y2 * r,
+            rgba[0],
+            rgba[1],
+            rgba[2],
+            rgba[3],
+            thick,
+        );
+    };
+    let head = |tx: f32, ty: f32, dx: f32, dy: f32| {
+        let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+        let (ux, uy) = (dx / len, dy / len);
+        let (px, py) = (-uy, ux);
+        let wing = 0.44;
+        let back = 0.44;
+        seg(
+            tx,
+            ty,
+            tx - ux * back + px * wing,
+            ty - uy * back + py * wing,
+        );
+        seg(
+            tx,
+            ty,
+            tx - ux * back - px * wing,
+            ty - uy * back - py * wing,
+        );
+    };
+
+    let Some(deg) = turn_deg else {
+        // Destination flag icon.
+        seg(-0.45, -0.82, -0.45, 0.85);
+        seg(-0.45, -0.78, 0.65, -0.40);
+        seg(0.65, -0.40, -0.45, 0.02);
+        return;
+    };
+
+    // Left turns draw with m = +1, right turns mirror horizontally (m = -1).
+    let m = if deg < 0 { -1.0 } else { 1.0 };
+    let seg_m = |x1: f32, y1: f32, x2: f32, y2: f32| seg(x1 * m, y1, x2 * m, y2);
+    let head_m = |tx: f32, ty: f32, dx: f32, dy: f32| head(tx * m, ty, dx * m, dy);
+
+    match deg.abs() {
+        180.. => {
+            seg_m(0.45, 0.82, 0.45, -0.45);
+            seg_m(0.45, -0.45, -0.45, -0.45);
+            seg_m(-0.45, -0.45, -0.45, 0.55);
+            head_m(-0.45, 0.62, 0.0, 1.0);
+        }
+        120..=179 => {
+            seg_m(0.45, 0.82, 0.45, -0.55);
+            seg_m(0.45, -0.55, -0.55, 0.35);
+            head_m(-0.55, 0.35, -1.0, 0.9);
+        }
+        65..=119 => {
+            seg_m(0.42, 0.82, 0.42, -0.25);
+            seg_m(0.42, -0.25, -0.68, -0.25);
+            head_m(-0.72, -0.25, -1.0, 0.0);
+        }
+        _ => {
+            seg_m(0.25, 0.82, 0.25, 0.05);
+            seg_m(0.25, 0.05, -0.55, -0.72);
+            head_m(-0.58, -0.75, -0.8, -0.77);
+        }
+    }
 }
 
 fn draw_text(ov: &Overlay, x: f32, y: f32, text: &str, scale: f32, rgba: [f32; 4], align: i32) {
@@ -657,6 +1088,8 @@ fn draw_dial_canvas(
     frac: f32,
     ui_scale: f32,
     style: DialStyle,
+    dodge: (f32, f32),
+    opacity: f32,
 ) {
     let mut gauges = Vec::with_capacity(2);
     if let Some(nos) = r.nos {
@@ -731,12 +1164,12 @@ fn draw_dial_canvas(
     }
 
     if let Some(c) = s.canvas.as_ref() {
-        let (x, y) = position_rect(
-            ov.width, ov.height, c.w as f32, c.h as f32, ui_scale, s.pos_x, s.pos_y,
+        let (x, y) = placed_rect(
+            ov.width, ov.height, c.w as f32, c.h as f32, ui_scale, s.pos_x, s.pos_y, dodge,
         );
         unsafe {
             (ov.canvas_draw)(
-                ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, s.opacity,
+                ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, opacity,
             );
         }
     }
@@ -754,6 +1187,7 @@ fn rgb_f(c: Option<[u8; 3]>, fallback: [f32; 4]) -> [f32; 4] {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_gear_only(
     ov: &Overlay,
     r: &Reading,
@@ -762,11 +1196,12 @@ fn draw_gear_only(
     opacity: f32,
     pos_x: f32,
     pos_y: f32,
+    dodge: (f32, f32),
 ) {
     let w = 78.0 * s;
     let h = 76.0 * s;
-    let (x, y) = position_rect(ov.width, ov.height, w, h, s, pos_x, pos_y);
-    let a = opacity.clamp(0.1, 1.0);
+    let (x, y) = placed_rect(ov.width, ov.height, w, h, s, pos_x, pos_y, dodge);
+    let a = opacity.clamp(0.0, 1.0);
     let fade = |col: [f32; 4]| [col[0], col[1], col[2], col[3] * a];
     let ts = crate::overlay_menu::text_unit_scale(ov, s);
     let alert = r.gearbox.is_some_and(|g| g.refused || g.stalled);
@@ -891,14 +1326,15 @@ fn draw_man6(
     opacity: f32,
     pos_x: f32,
     pos_y: f32,
+    dodge: (f32, f32),
 ) {
     let w = 186.0 * s;
     let extra_rows = usize::from(r.nos.is_some()) + usize::from(r.fuel.is_some());
     let odo_h = if odometer.is_some() { 22.0 } else { 0.0 };
     let h = (84.0 + odo_h + extra_rows as f32 * 26.0) * s;
-    let (x, y) = position_rect(ov.width, ov.height, w, h, s, pos_x, pos_y);
+    let (x, y) = placed_rect(ov.width, ov.height, w, h, s, pos_x, pos_y, dodge);
     let pad = 10.0 * s;
-    let a = opacity.clamp(0.1, 1.0);
+    let a = opacity.clamp(0.0, 1.0);
     let fade = |col: [f32; 4]| [col[0], col[1], col[2], col[3] * a];
     let ts = crate::overlay_menu::text_unit_scale(ov, s);
 

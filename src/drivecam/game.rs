@@ -153,6 +153,7 @@ const VEH_TYPE_BIKE: u32 = 7;
 const VEH_TYPE_BICYCLE: u32 = 8;
 const VEH_TYPE_BOAT: u32 = 9;
 const VEH_TYPE_KAYAK: u32 = 10;
+const VEH_TYPE_WATERCRAFT_ALT: u32 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VehicleClass {
@@ -427,7 +428,7 @@ unsafe fn player_vehicle_raw(
             VEH_TYPE_QUAD => VehicleClass::Quad,
             VEH_TYPE_BIKE => VehicleClass::Motorbike,
             VEH_TYPE_BICYCLE => VehicleClass::Bicycle,
-            VEH_TYPE_BOAT | VEH_TYPE_KAYAK => VehicleClass::Watercraft,
+            VEH_TYPE_BOAT | VEH_TYPE_KAYAK | VEH_TYPE_WATERCRAFT_ALT => VehicleClass::Watercraft,
             _ => VehicleClass::Car,
         };
         Some((veh, handle, veh_type, class))
@@ -937,6 +938,7 @@ pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {
                 | VEH_TYPE_BICYCLE
                 | VEH_TYPE_BOAT
                 | VEH_TYPE_KAYAK
+                | VEH_TYPE_WATERCRAFT_ALT
         );
         let is_motorcycle = vt == VEH_TYPE_BIKE;
         let is_driver = veh_controls::is_driver(base, veh_handle, ped_handle);

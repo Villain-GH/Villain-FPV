@@ -255,6 +255,11 @@ pub fn in_watercraft(base: usize) -> bool {
         .is_some_and(|(class, _)| class.is_watercraft())
 }
 
+/// True while the in-game phone HUD is active.
+pub fn phone_active(base: usize) -> bool {
+    base != 0 && unsafe { game::phone_active(base) }
+}
+
 /// The vehicle's own camera position, in use or not.
 pub fn saved_vehicle_eye(model_hash: u32) -> Option<SavedEye> {
     if model_hash == 0 {

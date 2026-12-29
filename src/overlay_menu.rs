@@ -487,17 +487,19 @@ enum Tab {
     Shifting = 3,
     Wheel = 4,
     Hud = 5,
-    Colors = 6,
-    Controls = 7,
+    Gps = 6,
+    Colors = 7,
+    Controls = 8,
 }
 
-const TABS: [Tab; 8] = [
+const TABS: [Tab; 9] = [
     Tab::CamFov,
     Tab::Seats,
     Tab::Mirrors,
     Tab::Shifting,
     Tab::Wheel,
     Tab::Hud,
+    Tab::Gps,
     Tab::Colors,
     Tab::Controls,
 ];
@@ -511,6 +513,7 @@ impl Tab {
             Self::Shifting => "SHIFTING",
             Self::Wheel => "WHEEL",
             Self::Hud => "HUD",
+            Self::Gps => "GPS",
             Self::Colors => "COLORS",
             Self::Controls => "CONTROLS",
         }
@@ -743,10 +746,10 @@ enum ItemId {
     SpeedoLayout,
     SpeedoUnits,
     SpeedoBoatKnots,
+    SpeedoLamps,
+    SpeedoPopupAvoid,
     SpeedoScale,
     SpeedoOpacity,
-    SpeedoX,
-    SpeedoY,
     SpeedoDemo,
     Odometer,
     OdometerCounts,
@@ -754,12 +757,16 @@ enum ItemId {
     MinimapZoomDriving,
     MinimapZoomOnFoot,
     HdrPaperWhite,
+    ResetHud,
+    // GPS
+    GpsRouteHud,
+    GpsRouteWorld,
     GpsPreset,
     GpsBestSide,
     GpsIgnoreOneWay,
     GpsShortestDistance,
     GpsAvoidHighways,
-    ResetHud,
+    ResetGps,
     // COLORS
     ColorZone(ColorZone),
     ColorRgb(ColorZone, u8),
@@ -930,10 +937,10 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(SpeedoLayout),
             Item(SpeedoUnits),
             Item(SpeedoBoatKnots),
+            Item(SpeedoLamps),
+            Item(SpeedoPopupAvoid),
             Item(SpeedoScale),
             Item(SpeedoOpacity),
-            Item(SpeedoX),
-            Item(SpeedoY),
             Item(SpeedoDemo),
             Header("ODOMETER"),
             Item(Odometer),
@@ -943,14 +950,21 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(MinimapZoomDriving),
             Item(MinimapZoomOnFoot),
             Item(HdrPaperWhite),
-            Header("GPS ROUTING (X3GPS)"),
+            Header("RESET"),
+            Item(ResetHud),
+        ],
+        Tab::Gps => vec![
+            Header("NAVIGATION DISPLAY"),
+            Item(GpsRouteHud),
+            Item(GpsRouteWorld),
+            Header("WAYPOINT ROUTING (X3GPS)"),
             Item(GpsPreset),
             Item(GpsBestSide),
             Item(GpsIgnoreOneWay),
             Item(GpsShortestDistance),
             Item(GpsAvoidHighways),
             Header("RESET"),
-            Item(ResetHud),
+            Item(ResetGps),
         ],
         Tab::Colors => {
             let mut out = Vec::with_capacity(14);
@@ -2207,8 +2221,6 @@ fn is_slider_item(id: ItemId) -> bool {
         | WheelFfbImpact
         | SpeedoScale
         | SpeedoOpacity
-        | SpeedoX
-        | SpeedoY
         | MinimapZoomDriving
         | MinimapZoomOnFoot
         | HdrPaperWhite
@@ -2237,16 +2249,6 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         SpeedoOpacity => {
             let v = ((0.1 + f * 0.9) * 20.0).round() / 20.0;
             config::update_live(|c| c.speedometer_opacity = v.clamp(0.1, 1.0), false);
-            cfg_dirty = true;
-        }
-        SpeedoX => {
-            let v = (f * 100.0).round().clamp(0.0, 100.0);
-            config::update_live(|c| c.speedometer_x = v, false);
-            cfg_dirty = true;
-        }
-        SpeedoY => {
-            let v = (f * 100.0).round().clamp(0.0, 100.0);
-            config::update_live(|c| c.speedometer_y = v, false);
             cfg_dirty = true;
         }
         HdrPaperWhite => {
@@ -3322,6 +3324,18 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoLamps => {
+            config::update_live(|c| c.speedometer_lamps = !c.speedometer_lamps, false);
+            cfg_dirty = true;
+        }
+        SpeedoPopupAvoid => {
+            let step = if dir != 0 { dir } else { 1 };
+            config::update_live(
+                |c| c.speedometer_popup_avoid = c.speedometer_popup_avoid.cycle(step),
+                false,
+            );
+            cfg_dirty = true;
+        }
         SpeedoScale if dir != 0 => {
             config::update_live(
                 |c| {
@@ -3339,24 +3353,6 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.speedometer_opacity =
                         ((c.speedometer_opacity + dir as f32 * 0.05) * 20.0).round() / 20.0;
                     c.speedometer_opacity = c.speedometer_opacity.clamp(0.1, 1.0);
-                },
-                false,
-            );
-            cfg_dirty = true;
-        }
-        SpeedoX if dir != 0 => {
-            config::update_live(
-                |c| {
-                    c.speedometer_x = (c.speedometer_x + dir as f32).round().clamp(0.0, 100.0);
-                },
-                false,
-            );
-            cfg_dirty = true;
-        }
-        SpeedoY if dir != 0 => {
-            config::update_live(
-                |c| {
-                    c.speedometer_y = (c.speedometer_y + dir as f32).round().clamp(0.0, 100.0);
                 },
                 false,
             );
@@ -3455,12 +3451,20 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 true,
             );
         }
+        GpsRouteHud => {
+            config::update_live(|c| c.gps_route_hud = !c.gps_route_hud, true);
+        }
+        GpsRouteWorld => {
+            config::update_live(|c| c.gps_route_world = !c.gps_route_world, true);
+        }
         ResetHud if confirm => {
             let def = Config::default();
             config::update_live(
                 |c| {
                     c.speedometer = def.speedometer;
                     c.speedometer_boat_knots = def.speedometer_boat_knots;
+                    c.speedometer_lamps = def.speedometer_lamps;
+                    c.speedometer_popup_avoid = def.speedometer_popup_avoid;
                     c.speedometer_layout = def.speedometer_layout;
                     c.speedometer_scale = def.speedometer_scale;
                     c.speedometer_opacity = def.speedometer_opacity;
@@ -3473,6 +3477,16 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.hdr_paper_white_nits = def.hdr_paper_white_nits;
                     c.minimap_zoom_driving = def.minimap_zoom_driving;
                     c.minimap_zoom_on_foot = def.minimap_zoom_on_foot;
+                },
+                true,
+            );
+        }
+        ResetGps if confirm => {
+            let def = Config::default();
+            config::update_live(
+                |c| {
+                    c.gps_route_hud = def.gps_route_hud;
+                    c.gps_route_world = def.gps_route_world;
                     c.gps_best_side = def.gps_best_side;
                     c.gps_ignore_one_way = def.gps_ignore_one_way;
                     c.gps_shortest_distance = def.gps_shortest_distance;
@@ -4654,6 +4668,21 @@ fn build_rows(
                 cfg.speedometer_boat_knots,
                 cfg.speedometer == config::SpeedoUnits::Off,
             ),
+            SpeedoLamps => RowRender::toggle(
+                "Indicator Lamps",
+                cfg.speedometer_lamps,
+                cfg.speedometer == config::SpeedoUnits::Off,
+            ),
+            SpeedoPopupAvoid => RowRender::item(
+                "Avoid HUD Popups",
+                format!("< {} >", cfg.speedometer_popup_avoid.display_name()),
+                if cfg.speedometer_popup_avoid == config::SpeedoPopupMode::Off {
+                    ValueTone::Off
+                } else {
+                    ValueTone::Normal
+                },
+                false,
+            ),
             SpeedoScale => RowRender::slider(
                 "Scale",
                 format!("{:.2}x", cfg.speedometer_scale),
@@ -4666,20 +4695,6 @@ fn build_rows(
                 format!("{}%", (cfg.speedometer_opacity * 100.0).round() as u32),
                 (cfg.speedometer_opacity - 0.1) / 0.9,
                 [0.25, 0.78, 1.0, 0.95],
-                false,
-            ),
-            SpeedoX => RowRender::slider(
-                "Position X",
-                format!("{:.0}%", cfg.speedometer_x),
-                cfg.speedometer_x / 100.0,
-                [0.45, 0.85, 0.55, 0.95],
-                false,
-            ),
-            SpeedoY => RowRender::slider(
-                "Position Y",
-                format!("{:.0}%", cfg.speedometer_y),
-                cfg.speedometer_y / 100.0,
-                [0.45, 0.85, 0.55, 0.95],
                 false,
             ),
             SpeedoDemo => RowRender::toggle("Demo Preview on Foot", cfg.speedometer_demo, false),
@@ -4747,6 +4762,10 @@ fn build_rows(
                 [1.0, 0.78, 0.32, 0.95],
                 false,
             ),
+            GpsRouteHud => RowRender::toggle("Route in HUD", cfg.gps_route_hud, false),
+            GpsRouteWorld => {
+                RowRender::toggle("Route in World (3D Arrows)", cfg.gps_route_world, false)
+            }
             GpsPreset => {
                 if crate::gps::is_external_x3gps() {
                     RowRender::item(
@@ -4799,6 +4818,12 @@ fn build_rows(
             }
             ResetHud => RowRender::item(
                 "Reset HUD Defaults",
+                "[Click / Enter]",
+                ValueTone::Action,
+                false,
+            ),
+            ResetGps => RowRender::item(
+                "Reset GPS Defaults",
                 "[Click / Enter]",
                 ValueTone::Action,
                 false,
@@ -4917,7 +4942,7 @@ impl PanelLayout {
         let s = ui_scale(ov);
         let ts = text_unit_scale(ov, s);
         let pad = 18.0 * s;
-        let panel_w = (740.0 * s).min((ov.width - 28.0 * s).max(320.0));
+        let panel_w = (780.0 * s).min((ov.width - 28.0 * s).max(320.0));
         let header_h = 84.0 * s;
         let footer_h = 46.0 * s;
         let palette_h = if tab == Tab::Colors { 48.0 * s } else { 0.0 };
@@ -6051,11 +6076,17 @@ fn item_description(id: ItemId) -> &'static str {
         SpeedoBoatKnots => {
             "Displays speed in knots (KTS) and odometer in nautical miles (NM) when on boats."
         }
+        SpeedoLamps => {
+            "Shows headlights, boat underglow/anchor, check engine, wheel slip & landing gear lamps."
+        }
+        SpeedoPopupAvoid => {
+            "Moves or hides the speedometer for phone cards, prompts, races, and hidden HUD."
+        }
         SpeedoScale => "Size multiplier for the speedometer overlay.",
         SpeedoOpacity => "Transparency of the speedometer overlay.",
-        SpeedoX => "Horizontal screen placement of the speedometer (0% left - 100% right).",
-        SpeedoY => "Vertical screen placement of the speedometer (0% top - 100% bottom).",
-        SpeedoDemo => "Shows a live preview speedometer on foot while tuning position and colors.",
+        SpeedoDemo => {
+            "Shows a live preview speedometer on foot while tuning size, opacity, and colors."
+        }
         Odometer => "Shows a rolling mileage counter on the speedometer.",
         OdometerCounts => "Track one total across all vehicles, or each vehicle's own mileage.",
         OdometerRealism => {
@@ -6066,6 +6097,12 @@ fn item_description(id: ItemId) -> &'static str {
         }
         MinimapZoomOnFoot => "Minimap zoom on foot (lower = zoomed out wider, 1.00x = stock).",
         HdrPaperWhite => "Windows HDR overlay brightness in nits (default 250 nits).",
+        GpsRouteHud => {
+            "Shows next turn arrow, distance to turn, and distance remaining above the speedometer."
+        }
+        GpsRouteWorld => {
+            "Draws 3D race chevrons at upcoming turns and a tall pin at the GPS destination."
+        }
         GpsPreset => "x3GPS waypoint routing preset: Stock (Off), Smart, Shortest, or Legal.",
         GpsBestSide => {
             "Tests nearby road points around your pin to avoid wrong-carriageway detours."
@@ -6075,7 +6112,8 @@ fn item_description(id: ItemId) -> &'static str {
         GpsAvoidHighways => {
             "Keeps waypoint routes off highways (Off, Bikes & Scooters, or Always)."
         }
-        ResetHud => "Resets speedometer, odometer, minimap zoom, GPS routing, and HDR defaults.",
+        ResetHud => "Resets speedometer, odometer, minimap zoom, and HDR defaults.",
+        ResetGps => "Resets GPS display, 3D world arrows, and x3GPS routing defaults.",
         // COLORS
         ColorZone(_) => "Left/Right: cycle 20 presets  |  Enter/Click label: expand RGB sliders.",
         ColorRgb(_, _) => "Drag slider or Left/Right to fine-tune this RGB channel (0 - 255).",

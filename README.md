@@ -216,5 +216,7 @@ Every release is built by GitHub Actions from its tag; `SHA256SUMS.txt` on the r
 - **First-person driving camera (`fp-drivecam` v0.6.3):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
 - **Steering wheel 1:1 hooks, cabin wheel animation, tyre telemetry, & FFB design references:** kipavy ([kipavy/gta6-wheel](https://github.com/kipavy/gta6-wheel), GPL-3.0-or-later) and benzobak83 ([benzobak83/GTA6Wheel](https://github.com/benzobak83/GTA6Wheel), MIT).
 - **GPS waypoint routing (`x3GPS`):** Alexr03 ([Alexr03/x3GPS](https://github.com/Alexr03/x3GPS)), MIT.
+- **Vehicle indicator lamps & dynamic HUD popup dodge (`YetAnotherSimpleSpeedo`):** Vinxai ([Vinxai/YetAnotherSimpleSpeedo](https://github.com/Vinxai/YetAnotherSimpleSpeedo)), MIT.
+- **GPS route turn-by-turn HUD (`DriveHUD`):** evaildev ([evaildev/DriveHUD](https://github.com/evaildev/DriveHUD)), GPL-3.0-or-later.
 
 <p align="right"><a href="#top">Back to top</a></p>

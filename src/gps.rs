@@ -927,8 +927,9 @@ fn update_small_bike(st: &mut TickState, now: u64) {
 fn on_script_tick(now: u64) {
     LAST_SCRIPT_TICK_MS.store(now, Ordering::Release);
     crate::register_vehicle::tick_script_thread();
+    crate::gps_arrows::tick_script_thread(TITLE_BASE.load(Ordering::Acquire), now);
     if EXTERNAL_X3GPS.load(Ordering::Acquire) {
-        if !crate::register_vehicle::has_pending_work() {
+        if !crate::register_vehicle::has_pending_work() && !crate::gps_arrows::needs_tick() {
             NEEDS_TICK_WORK.store(false, Ordering::Release);
         }
         return;
@@ -943,6 +944,7 @@ fn on_script_tick(now: u64) {
     if !any_feature_enabled()
         && !CONFIG_DIRTY.load(Ordering::Acquire)
         && !crate::register_vehicle::has_pending_work()
+        && !crate::gps_arrows::needs_tick()
         && !helper_exists
         && st.phase == Phase::Idle
         && (st.last_settings == 0 || st.last_settings == u32::MAX)

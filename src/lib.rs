@@ -19,6 +19,8 @@ mod exposure;
 mod fov;
 mod fuel;
 mod gps;
+mod gps_arrows;
+mod hud_telemetry;
 mod manual_gearbox;
 mod mileage;
 mod minimap;
@@ -291,6 +293,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     exposure::apply_config(cfg);
     minimap::apply_config(cfg);
     gps::apply_config(cfg);
+    gps_arrows::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
     wheel::apply_config(cfg);

@@ -67,6 +67,54 @@ impl GpsAvoidHighways {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedoPopupMode {
+    MoveAway,
+    Hide,
+    Off,
+}
+
+impl SpeedoPopupMode {
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::MoveAway => "move",
+            Self::Hide => "hide",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::MoveAway => "MOVE AWAY",
+            Self::Hide => "HIDE",
+            Self::Off => "OFF",
+        }
+    }
+
+    pub fn parse(val: &str) -> Option<Self> {
+        match val.to_ascii_lowercase().as_str() {
+            "move" | "move_away" | "dodge" | "avoid" | "1" | "true" | "on" => Some(Self::MoveAway),
+            "hide" | "fade" => Some(Self::Hide),
+            "off" | "none" | "0" | "false" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, dir: i32) -> Self {
+        const ALL: [SpeedoPopupMode; 3] = [
+            SpeedoPopupMode::MoveAway,
+            SpeedoPopupMode::Hide,
+            SpeedoPopupMode::Off,
+        ];
+        let idx = match self {
+            Self::MoveAway => 0,
+            Self::Hide => 1,
+            Self::Off => 2,
+        };
+        ALL[(idx + dir).rem_euclid(3) as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoUnits {
     Off,
     Mph,
@@ -344,6 +392,8 @@ pub fn button_name(mask: u32) -> &'static str {
 pub struct Config {
     pub speedometer: SpeedoUnits,
     pub speedometer_boat_knots: bool,
+    pub speedometer_lamps: bool,
+    pub speedometer_popup_avoid: SpeedoPopupMode,
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
     pub speedometer_opacity: f32,
@@ -360,6 +410,8 @@ pub struct Config {
     pub gps_ignore_one_way: bool,
     pub gps_shortest_distance: bool,
     pub gps_avoid_highways: GpsAvoidHighways,
+    pub gps_route_hud: bool,
+    pub gps_route_world: bool,
     pub dial_colors: DialColors,
 
     // NativeTransmission gearbox (defaults keep Villain-FPV / Manual-6 B up, X down)
@@ -454,6 +506,8 @@ impl Default for Config {
         Self {
             speedometer: SpeedoUnits::Mph,
             speedometer_boat_knots: false,
+            speedometer_lamps: true,
+            speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
             speedometer_opacity: 0.80,
@@ -470,6 +524,8 @@ impl Default for Config {
             gps_ignore_one_way: false,
             gps_shortest_distance: false,
             gps_avoid_highways: GpsAvoidHighways::Off,
+            gps_route_hud: true,
+            gps_route_world: false,
             dial_colors: DialColors::default(),
 
             manual_enabled: true,
@@ -586,6 +642,16 @@ impl Config {
                         cfg.speedometer_boat_knots = b;
                     }
                 }
+                "speedometer_lamps" | "speedo_lamps" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_lamps = b;
+                    }
+                }
+                "speedometer_popup_avoid" | "speedo_popup_avoid" => {
+                    if let Some(m) = SpeedoPopupMode::parse(val) {
+                        cfg.speedometer_popup_avoid = m;
+                    }
+                }
                 "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
                     "dial" | "classic" | "verbose" => cfg.speedometer_layout = SpeedoLayout::Dial,
                     "forza" => cfg.speedometer_layout = SpeedoLayout::Forza,
@@ -649,6 +715,16 @@ impl Config {
                 "gps_avoid_highways" => {
                     if let Some(m) = GpsAvoidHighways::parse(val) {
                         cfg.gps_avoid_highways = m;
+                    }
+                }
+                "gps_route_hud" | "route_in_hud" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.gps_route_hud = b;
+                    }
+                }
+                "gps_route_world" | "route_in_world" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.gps_route_world = b;
                     }
                 }
                 "dial_color_mid" => {
@@ -1466,6 +1542,11 @@ impl Config {
                 "speedometer_boat_knots",
                 cfg.speedometer_boat_knots.to_string(),
             ),
+            ("speedometer_lamps", cfg.speedometer_lamps.to_string()),
+            (
+                "speedometer_popup_avoid",
+                cfg.speedometer_popup_avoid.as_ini().to_owned(),
+            ),
             (
                 "speedometer_layout",
                 cfg.speedometer_layout.as_ini().to_owned(),
@@ -1512,6 +1593,8 @@ impl Config {
                 "gps_avoid_highways",
                 cfg.gps_avoid_highways.as_ini().to_owned(),
             ),
+            ("gps_route_hud", cfg.gps_route_hud.to_string()),
+            ("gps_route_world", cfg.gps_route_world.to_string()),
             ("dial_color_low", fmt_color(cfg.dial_colors.low)),
             ("dial_color_mid", fmt_color(cfg.dial_colors.mid)),
             ("dial_color_redline", fmt_color(cfg.dial_colors.redline)),
@@ -1954,6 +2037,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
     current: Config {
         speedometer: SpeedoUnits::Mph,
         speedometer_boat_knots: false,
+        speedometer_lamps: true,
+        speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
         speedometer_layout: SpeedoLayout::Dial,
         speedometer_scale: 1.0,
         speedometer_opacity: 0.80,
@@ -1970,6 +2055,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         gps_ignore_one_way: false,
         gps_shortest_distance: false,
         gps_avoid_highways: GpsAvoidHighways::Off,
+        gps_route_hud: true,
+        gps_route_world: false,
         dial_colors: DialColors {
             low: None,
             mid: None,

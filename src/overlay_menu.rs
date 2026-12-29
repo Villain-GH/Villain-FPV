@@ -67,6 +67,7 @@ enum BindTarget {
     RepairKey,
     ClearWantedKey,
     FuelKey,
+    RegisterVehicleKey,
     VisorKey,
     HazardsKey,
     WindowsKey,
@@ -82,6 +83,7 @@ enum BindTarget {
     RepairPad,
     ClearWantedPad,
     FuelPad,
+    RegisterVehiclePad,
     VisorPad,
     HazardsPad,
     WindowsPad,
@@ -94,7 +96,7 @@ enum Slot<'a> {
 }
 
 impl BindTarget {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 35] = [
         Self::MenuKey,
         Self::ShiftUpKey,
         Self::ShiftDownKey,
@@ -110,6 +112,7 @@ impl BindTarget {
         Self::RepairKey,
         Self::ClearWantedKey,
         Self::FuelKey,
+        Self::RegisterVehicleKey,
         Self::VisorKey,
         Self::HazardsKey,
         Self::WindowsKey,
@@ -125,6 +128,7 @@ impl BindTarget {
         Self::RepairPad,
         Self::ClearWantedPad,
         Self::FuelPad,
+        Self::RegisterVehiclePad,
         Self::VisorPad,
         Self::HazardsPad,
         Self::WindowsPad,
@@ -147,6 +151,7 @@ impl BindTarget {
             Self::RepairKey | Self::RepairPad => "Repair Vehicle",
             Self::ClearWantedKey | Self::ClearWantedPad => "Clear Wanted & Heat",
             Self::FuelKey | Self::FuelPad => "Fill Fuel",
+            Self::RegisterVehicleKey | Self::RegisterVehiclePad => "Register Vehicle",
             Self::VisorKey | Self::VisorPad => "Sunvisor",
             Self::HazardsKey | Self::HazardsPad => "Hazard Lights",
             Self::WindowsKey | Self::WindowsPad => "All Windows",
@@ -171,6 +176,7 @@ impl BindTarget {
             Self::RepairKey => Slot::Key(&mut c.repair_key),
             Self::ClearWantedKey => Slot::Key(&mut c.clear_wanted_key),
             Self::FuelKey => Slot::Key(&mut c.fuel_key),
+            Self::RegisterVehicleKey => Slot::Key(&mut c.register_vehicle_key),
             Self::VisorKey => Slot::Key(&mut c.visor_key),
             Self::HazardsKey => Slot::Key(&mut c.hazards_key),
             Self::WindowsKey => Slot::Key(&mut c.windows_key),
@@ -186,6 +192,7 @@ impl BindTarget {
             Self::RepairPad => Slot::Pad(&mut c.repair_button),
             Self::ClearWantedPad => Slot::Pad(&mut c.clear_wanted_button),
             Self::FuelPad => Slot::Pad(&mut c.fuel_button),
+            Self::RegisterVehiclePad => Slot::Pad(&mut c.register_vehicle_button),
             Self::VisorPad => Slot::Pad(&mut c.visor_button),
             Self::HazardsPad => Slot::Pad(&mut c.hazards_button),
             Self::WindowsPad => Slot::Pad(&mut c.windows_button),
@@ -469,6 +476,7 @@ static VISOR_VK: AtomicU32 = AtomicU32::new(0);
 static HAZARDS_VK: AtomicU32 = AtomicU32::new(0);
 static WINDOWS_VK: AtomicU32 = AtomicU32::new(0);
 static FUEL_VK: AtomicU32 = AtomicU32::new(0);
+static REGISTER_VEH_VK: AtomicU32 = AtomicU32::new(0);
 static STATE: Mutex<MenuState> = Mutex::new(MenuState::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,6 +753,11 @@ enum ItemId {
     MinimapZoomDriving,
     MinimapZoomOnFoot,
     HdrPaperWhite,
+    GpsPreset,
+    GpsBestSide,
+    GpsIgnoreOneWay,
+    GpsShortestDistance,
+    GpsAvoidHighways,
     ResetHud,
     // COLORS
     ColorZone(ColorZone),
@@ -928,6 +941,12 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(MinimapZoomDriving),
             Item(MinimapZoomOnFoot),
             Item(HdrPaperWhite),
+            Header("GPS ROUTING (X3GPS)"),
+            Item(GpsPreset),
+            Item(GpsBestSide),
+            Item(GpsIgnoreOneWay),
+            Item(GpsShortestDistance),
+            Item(GpsAvoidHighways),
             Header("RESET"),
             Item(ResetHud),
         ],
@@ -1220,8 +1239,8 @@ struct MenuState {
     pad_keys: [RepeatKey; 8],
     kb_keys: [RepeatKey; 8],
     kb_toggle_held: bool,
-    /// Sunvisor, hazards, windows.
-    kb_car_held: [bool; 4],
+    /// Sunvisor, hazards, windows, fuel, register vehicle.
+    kb_car_held: [bool; 5],
     kb_esc_swallow: bool,
     binding: Option<BindTarget>,
     bind_wait_kb_release: bool,
@@ -1258,7 +1277,7 @@ impl MenuState {
             pad_keys: [RepeatKey::new(); 8],
             kb_keys: [RepeatKey::new(); 8],
             kb_toggle_held: false,
-            kb_car_held: [false; 4],
+            kb_car_held: [false; 5],
             kb_esc_swallow: false,
             binding: None,
             bind_wait_kb_release: false,
@@ -1458,6 +1477,7 @@ pub fn apply_config(cfg: &Config) {
     HAZARDS_VK.store(u32::from(cfg.hazards_key), Relaxed);
     WINDOWS_VK.store(u32::from(cfg.windows_key), Relaxed);
     FUEL_VK.store(u32::from(cfg.fuel_key), Relaxed);
+    REGISTER_VEH_VK.store(u32::from(cfg.register_vehicle_key), Relaxed);
 }
 
 pub fn is_open() -> bool {
@@ -1483,9 +1503,18 @@ pub fn captures_key(vk: u8) -> bool {
     if vk == MENU_VK.load(Relaxed) as u8 {
         return true;
     }
-    if [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK, &FUEL_VK]
-        .iter()
-        .any(|k| vk == k.load(Relaxed) as u8)
+    if crate::register_vehicle::is_dialog_open() {
+        return true;
+    }
+    if [
+        &VISOR_VK,
+        &HAZARDS_VK,
+        &WINDOWS_VK,
+        &FUEL_VK,
+        &REGISTER_VEH_VK,
+    ]
+    .iter()
+    .any(|k| vk == k.load(Relaxed) as u8)
         && crate::drivecam::unpaused()
         && !crate::shop::open()
         && crate::mirrors::in_vehicle()
@@ -1885,13 +1914,30 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
         toggle();
     }
 
+    if crate::register_vehicle::filter_keyboard(held_vks) {
+        for &vk in &[
+            b'W', b'S', VK_UP, VK_DOWN, VK_RETURN, VK_SPACE, VK_BACK, VK_ESCAPE,
+        ] {
+            if held_vks.contains(&vk) {
+                push(vk);
+            }
+        }
+        return (true, strip);
+    }
+
     let car_active = !is_open()
         && crate::drivecam::unpaused()
         && !crate::shop::open()
         && crate::mirrors::in_vehicle();
-    for (i, key) in [&VISOR_VK, &HAZARDS_VK, &WINDOWS_VK, &FUEL_VK]
-        .into_iter()
-        .enumerate()
+    for (i, key) in [
+        &VISOR_VK,
+        &HAZARDS_VK,
+        &WINDOWS_VK,
+        &FUEL_VK,
+        &REGISTER_VEH_VK,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let vk = key.load(Relaxed) as u8;
         let down = has(vk);
@@ -1909,7 +1955,8 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
                 }
                 1 => crate::mirrors::request_hazards(),
                 2 => crate::mirrors::request_windows(),
-                _ => crate::fuel::request_fill(),
+                3 => crate::fuel::request_fill(),
+                _ => crate::register_vehicle::queue_register(),
             }
         }
     }
@@ -3366,6 +3413,39 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        GpsPreset => {
+            let step = if dir != 0 { dir } else { 1 };
+            config::update_live(
+                |c| {
+                    let cur = crate::gps::GpsPreset::from_flags(
+                        c.gps_best_side,
+                        c.gps_ignore_one_way,
+                        c.gps_shortest_distance,
+                    );
+                    let (best, ow, sd) = cur.cycle(step).flags();
+                    c.gps_best_side = best;
+                    c.gps_ignore_one_way = ow;
+                    c.gps_shortest_distance = sd;
+                },
+                true,
+            );
+        }
+        GpsBestSide => {
+            config::update_live(|c| c.gps_best_side = !c.gps_best_side, true);
+        }
+        GpsIgnoreOneWay => {
+            config::update_live(|c| c.gps_ignore_one_way = !c.gps_ignore_one_way, true);
+        }
+        GpsShortestDistance => {
+            config::update_live(|c| c.gps_shortest_distance = !c.gps_shortest_distance, true);
+        }
+        GpsAvoidHighways => {
+            let step = if dir != 0 { dir } else { 1 };
+            config::update_live(
+                |c| c.gps_avoid_highways = c.gps_avoid_highways.cycle(step),
+                true,
+            );
+        }
         ResetHud if confirm => {
             let def = Config::default();
             config::update_live(
@@ -3383,6 +3463,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.hdr_paper_white_nits = def.hdr_paper_white_nits;
                     c.minimap_zoom_driving = def.minimap_zoom_driving;
                     c.minimap_zoom_on_foot = def.minimap_zoom_on_foot;
+                    c.gps_best_side = def.gps_best_side;
+                    c.gps_ignore_one_way = def.gps_ignore_one_way;
+                    c.gps_shortest_distance = def.gps_shortest_distance;
+                    c.gps_avoid_highways = def.gps_avoid_highways;
                 },
                 true,
             );
@@ -4648,6 +4732,56 @@ fn build_rows(
                 [1.0, 0.78, 0.32, 0.95],
                 false,
             ),
+            GpsPreset => {
+                if crate::gps::is_external_x3gps() {
+                    RowRender::item(
+                        "GPS Routing Preset",
+                        "x3GPS.dll active",
+                        ValueTone::Muted,
+                        true,
+                    )
+                } else {
+                    let preset = crate::gps::GpsPreset::from_flags(
+                        cfg.gps_best_side,
+                        cfg.gps_ignore_one_way,
+                        cfg.gps_shortest_distance,
+                    );
+                    let tone = if preset == crate::gps::GpsPreset::Stock {
+                        ValueTone::Off
+                    } else {
+                        ValueTone::Accent
+                    };
+                    RowRender::item("GPS Routing Preset", preset.label(), tone, false)
+                }
+            }
+            GpsBestSide => RowRender::toggle(
+                "Better Side of Pin",
+                cfg.gps_best_side,
+                crate::gps::is_external_x3gps(),
+            ),
+            GpsIgnoreOneWay => RowRender::toggle(
+                "Ignore One-Way Streets",
+                cfg.gps_ignore_one_way,
+                crate::gps::is_external_x3gps(),
+            ),
+            GpsShortestDistance => RowRender::toggle(
+                "Shortest Distance",
+                cfg.gps_shortest_distance,
+                crate::gps::is_external_x3gps(),
+            ),
+            GpsAvoidHighways => {
+                let tone = if cfg.gps_avoid_highways == crate::config::GpsAvoidHighways::Off {
+                    ValueTone::Off
+                } else {
+                    ValueTone::Accent
+                };
+                RowRender::item(
+                    "Avoid Highways",
+                    cfg.gps_avoid_highways.label(),
+                    tone,
+                    crate::gps::is_external_x3gps(),
+                )
+            }
             ResetHud => RowRender::item(
                 "Reset HUD Defaults",
                 "[Click / Enter]",
@@ -4851,6 +4985,7 @@ impl PanelLayout {
 }
 
 pub fn draw(ov: &Overlay, _base: usize) {
+    crate::register_vehicle::draw_overlay(ov);
     if !is_open() || ov.width <= 0.0 || ov.height <= 0.0 {
         return;
     }
@@ -5913,7 +6048,16 @@ fn item_description(id: ItemId) -> &'static str {
         }
         MinimapZoomOnFoot => "Minimap zoom on foot (lower = zoomed out wider, 1.00x = stock).",
         HdrPaperWhite => "Windows HDR overlay brightness in nits (default 250 nits).",
-        ResetHud => "Resets speedometer, odometer, minimap zoom and HDR brightness to defaults.",
+        GpsPreset => "x3GPS waypoint routing preset: Stock (Off), Smart, Shortest, or Legal.",
+        GpsBestSide => {
+            "Tests nearby road points around your pin to avoid wrong-carriageway detours."
+        }
+        GpsIgnoreOneWay => "Allows waypoint routes to go against one-way streets while driving.",
+        GpsShortestDistance => "Plans waypoint routes by distance (metres) instead of travel time.",
+        GpsAvoidHighways => {
+            "Keeps waypoint routes off highways (Off, Bikes & Scooters, or Always)."
+        }
+        ResetHud => "Resets speedometer, odometer, minimap zoom, GPS routing, and HDR defaults.",
         // COLORS
         ColorZone(_) => "Left/Right: cycle 20 presets  |  Enter/Click label: expand RGB sliders.",
         ColorRgb(_, _) => "Drag slider or Left/Right to fine-tune this RGB channel (0 - 255).",

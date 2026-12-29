@@ -109,18 +109,19 @@ impl SpeedoCanvas {
             self.dirty = false;
             return;
         }
-        let (want_w, want_h, want_ox, want_oy) = if crate::overlay_menu::is_open() {
-            (screen_w, screen_h, 0, 0)
-        } else {
-            let speedo_scale = crate::config::snapshot().speedometer_scale.max(1.0);
-            let ui_hint = (screen_h as f32 / 1080.0).max(0.5) * speedo_scale;
-            // Covers both the dial layout (incl. curved NOS/Fuel side arcs) and man6 box
-            // across all `speedometer_scale` values (0.5..=2.5) without clipping.
-            let w = ((480.0 * ui_hint).ceil() as u32).max(256).min(screen_w);
-            let h = ((440.0 * ui_hint).ceil() as u32).max(256).min(screen_h);
-            let (ox, oy) = crate::speedometer::canvas_origin(screen_w, screen_h, w, h);
-            (w, h, ox, oy)
-        };
+        let (want_w, want_h, want_ox, want_oy) =
+            if crate::overlay_menu::is_open() || crate::register_vehicle::has_overlay() {
+                (screen_w, screen_h, 0, 0)
+            } else {
+                let speedo_scale = crate::config::snapshot().speedometer_scale.max(1.0);
+                let ui_hint = (screen_h as f32 / 1080.0).max(0.5) * speedo_scale;
+                // Covers both the dial layout (incl. curved NOS/Fuel side arcs) and man6 box
+                // across all `speedometer_scale` values (0.5..=2.5) without clipping.
+                let w = ((480.0 * ui_hint).ceil() as u32).max(256).min(screen_w);
+                let h = ((440.0 * ui_hint).ceil() as u32).max(256).min(screen_h);
+                let (ox, oy) = crate::speedometer::canvas_origin(screen_w, screen_h, w, h);
+                (w, h, ox, oy)
+            };
 
         let resized = self.buf_w != want_w || self.buf_h != want_h;
         self.origin_x = want_ox;

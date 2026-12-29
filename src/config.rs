@@ -13,6 +13,60 @@ use crate::settings_file::{self, Part, Stamp};
 use crate::wheel::{self, PhysicsAssistConfig, TcsMode, WheelConfig, WheelFfbModel, WheelGearMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpsAvoidHighways {
+    Off,
+    BikesScooters,
+    Always,
+}
+
+impl GpsAvoidHighways {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::BikesScooters => 1,
+            Self::Always => 2,
+        }
+    }
+
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::BikesScooters => "bikes",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::BikesScooters => "Bikes & Scooters",
+            Self::Always => "Always",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "none" | "false" | "never" => Some(Self::Off),
+            "1" | "bikes" | "bike" | "scooters" | "bikes_scooters" | "bicycles" => {
+                Some(Self::BikesScooters)
+            }
+            "2" | "always" | "all" | "on" | "true" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, dir: i32) -> Self {
+        const ALL: [GpsAvoidHighways; 3] = [
+            GpsAvoidHighways::Off,
+            GpsAvoidHighways::BikesScooters,
+            GpsAvoidHighways::Always,
+        ];
+        let idx = self.as_u8() as i32;
+        ALL[(idx + dir).rem_euclid(3) as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoUnits {
     Off,
     Mph,
@@ -301,6 +355,10 @@ pub struct Config {
     pub hdr_paper_white_nits: f32,
     pub minimap_zoom_driving: f32,
     pub minimap_zoom_on_foot: f32,
+    pub gps_best_side: bool,
+    pub gps_ignore_one_way: bool,
+    pub gps_shortest_distance: bool,
+    pub gps_avoid_highways: GpsAvoidHighways,
     pub dial_colors: DialColors,
 
     // NativeTransmission gearbox (defaults keep Villain-FPV / Manual-6 B up, X down)
@@ -362,6 +420,8 @@ pub struct Config {
     pub clear_wanted_button: u32,
     pub fuel_key: u8,
     pub fuel_button: u32,
+    pub register_vehicle_key: u8,
+    pub register_vehicle_button: u32,
     pub visor_key: u8,
     pub visor_button: u32,
     pub hazards_key: u8,
@@ -404,6 +464,10 @@ impl Default for Config {
             hdr_paper_white_nits: 250.0,
             minimap_zoom_driving: 1.0,
             minimap_zoom_on_foot: 1.0,
+            gps_best_side: false,
+            gps_ignore_one_way: false,
+            gps_shortest_distance: false,
+            gps_avoid_highways: GpsAvoidHighways::Off,
             dial_colors: DialColors::default(),
 
             manual_enabled: true,
@@ -459,6 +523,8 @@ impl Default for Config {
             clear_wanted_button: 0,
             fuel_key: 0,
             fuel_button: 0,
+            register_vehicle_key: 0,
+            register_vehicle_button: 0,
             visor_key: 0,
             visor_button: 0,
             hazards_key: 0,
@@ -548,6 +614,34 @@ impl Config {
                     {
                         cfg.minimap_zoom_on_foot =
                             v.clamp(crate::minimap::ZOOM_MIN, crate::minimap::ZOOM_MAX);
+                    }
+                }
+                "gps_preset" | "gps_routing" => {
+                    if let Some(p) = crate::gps::GpsPreset::parse(val) {
+                        let (best, ow, sd) = p.flags();
+                        cfg.gps_best_side = best;
+                        cfg.gps_ignore_one_way = ow;
+                        cfg.gps_shortest_distance = sd;
+                    }
+                }
+                "gps_best_side" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.gps_best_side = b;
+                    }
+                }
+                "gps_ignore_one_way" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.gps_ignore_one_way = b;
+                    }
+                }
+                "gps_shortest_distance" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.gps_shortest_distance = b;
+                    }
+                }
+                "gps_avoid_highways" => {
+                    if let Some(m) = GpsAvoidHighways::parse(val) {
+                        cfg.gps_avoid_highways = m;
                     }
                 }
                 "dial_color_mid" => {
@@ -666,6 +760,16 @@ impl Config {
                 "fuel_button" => {
                     if let Some(b) = parse_pad_or_off(val) {
                         cfg.fuel_button = b;
+                    }
+                }
+                "register_vehicle_key" => {
+                    if let Some(vk) = key::parse(val) {
+                        cfg.register_vehicle_key = vk;
+                    }
+                }
+                "register_vehicle_button" => {
+                    if let Some(b) = parse_pad_or_off(val) {
+                        cfg.register_vehicle_button = b;
                     }
                 }
                 "visor_key" => {
@@ -1387,6 +1491,16 @@ impl Config {
                 "minimap_zoom_on_foot",
                 settings_file::num(cfg.minimap_zoom_on_foot, 2),
             ),
+            ("gps_best_side", cfg.gps_best_side.to_string()),
+            ("gps_ignore_one_way", cfg.gps_ignore_one_way.to_string()),
+            (
+                "gps_shortest_distance",
+                cfg.gps_shortest_distance.to_string(),
+            ),
+            (
+                "gps_avoid_highways",
+                cfg.gps_avoid_highways.as_ini().to_owned(),
+            ),
             ("dial_color_low", fmt_color(cfg.dial_colors.low)),
             ("dial_color_mid", fmt_color(cfg.dial_colors.mid)),
             ("dial_color_redline", fmt_color(cfg.dial_colors.redline)),
@@ -1405,6 +1519,11 @@ impl Config {
             ),
             ("fuel_key", key::name(cfg.fuel_key)),
             ("fuel_button", button_name(cfg.fuel_button).to_owned()),
+            ("register_vehicle_key", key::name(cfg.register_vehicle_key)),
+            (
+                "register_vehicle_button",
+                button_name(cfg.register_vehicle_button).to_owned(),
+            ),
             ("visor_key", key::name(cfg.visor_key)),
             ("visor_button", button_name(cfg.visor_button).to_owned()),
             ("hazards_key", key::name(cfg.hazards_key)),
@@ -1835,6 +1954,10 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         hdr_paper_white_nits: 250.0,
         minimap_zoom_driving: 1.0,
         minimap_zoom_on_foot: 1.0,
+        gps_best_side: false,
+        gps_ignore_one_way: false,
+        gps_shortest_distance: false,
+        gps_avoid_highways: GpsAvoidHighways::Off,
         dial_colors: DialColors {
             low: None,
             mid: None,
@@ -1947,6 +2070,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         clear_wanted_button: 0,
         fuel_key: 0,
         fuel_button: 0,
+        register_vehicle_key: 0,
+        register_vehicle_button: 0,
         visor_key: 0,
         visor_button: 0,
         hazards_key: 0,
@@ -2460,6 +2585,24 @@ mod tests {
             "other sections untouched"
         );
         assert!(!migrated[..order_pos].contains("villain-fps"));
+    }
+
+    #[test]
+    fn gps_routing_settings_and_presets_round_trip() {
+        let smart = Config::parse("gps_preset = smart\ngps_avoid_highways = bikes\n");
+        assert!(smart.gps_best_side);
+        assert!(smart.gps_ignore_one_way);
+        assert!(!smart.gps_shortest_distance);
+        assert_eq!(smart.gps_avoid_highways, GpsAvoidHighways::BikesScooters);
+
+        let saved = Config::update_ini_text("", &smart);
+        assert_eq!(Config::parse(&saved), smart);
+
+        let stock = Config::parse(Config::default_ini());
+        assert!(!stock.gps_best_side);
+        assert!(!stock.gps_ignore_one_way);
+        assert!(!stock.gps_shortest_distance);
+        assert_eq!(stock.gps_avoid_highways, GpsAvoidHighways::Off);
     }
 
     #[test]

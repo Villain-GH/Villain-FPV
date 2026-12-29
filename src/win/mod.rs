@@ -22,6 +22,11 @@ pub mod pad;
 pub mod raster;
 
 #[cfg(windows)]
+pub(crate) fn dll_module() -> *mut std::ffi::c_void {
+    runtime::dll_module()
+}
+
+#[cfg(windows)]
 mod runtime {
     use std::ffi::c_void;
     use std::fs::OpenOptions;
@@ -40,6 +45,10 @@ mod runtime {
 
     static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);
     static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+    pub(super) fn dll_module() -> *mut c_void {
+        DLL_MODULE.load(Ordering::Acquire) as *mut c_void
+    }
 
     // game_scarlett_master.exe 1.0.2.1 fingerprint: manual_gearbox::UPDATE prologue + drivecam call opcode.
     const GAME_CHECK_RVA: usize = 0x0519_9c60;
@@ -354,12 +363,13 @@ mod runtime {
         crate::shop::install(game_base, &mut install);
         let exp = crate::exposure::install(game_base, &mut install);
         let mm = crate::minimap::install(game_base, &mut install);
+        let gps_ok = crate::gps::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         let fovs = crate::fov::install(game_base);
         let lod = crate::fov::install_lod_fix(game_base, &mut install);
         let (wh_steer, wh_anim) = crate::wheel::install(game_base, &mut install);
         crate::log(&format!(
-            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, driving_view={dv}, mirrors={mir}, exposure={exp}, minimap={mm}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod}, wheel_steer={wh_steer}, wheel_anim={wh_anim}/3)",
+            "villain-fpv v{VERSION} loaded (ini={}, first_person={fp}, transmission={mg}, gameinput_pad={gi_pad}, drivecam={dc}, driving_view={dv}, mirrors={mir}, exposure={exp}, minimap={mm}, gps={gps_ok}, phone_focus={pf}, fov={fovs}/3, lod_fix={lod}, wheel_steer={wh_steer}, wheel_anim={wh_anim}/3)",
             ini_path.display()
         ));
 

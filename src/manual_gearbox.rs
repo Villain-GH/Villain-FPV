@@ -155,6 +155,7 @@ static KEY_VISOR_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_HAZARDS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_WINDOWS_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_FUEL_BTN: AtomicU32 = AtomicU32::new(0);
+static KEY_REGISTER_VEH_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_SIG_LEFT_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_SIG_RIGHT_BTN: AtomicU32 = AtomicU32::new(0);
 static KEY_CRUISE_BTN: AtomicU32 = AtomicU32::new(0);
@@ -384,6 +385,7 @@ pub fn apply_config(cfg: &Config, initial: bool) {
     KEY_HAZARDS_BTN.store(cfg.hazards_button, Relaxed);
     KEY_WINDOWS_BTN.store(cfg.windows_button, Relaxed);
     KEY_FUEL_BTN.store(cfg.fuel_button, Relaxed);
+    KEY_REGISTER_VEH_BTN.store(cfg.register_vehicle_button, Relaxed);
     KEY_SIG_LEFT_BTN.store(cfg.signal_left_button, Relaxed);
     KEY_SIG_RIGHT_BTN.store(cfg.signal_right_button, Relaxed);
     KEY_CRUISE_BTN.store(cfg.cruise_button, Relaxed);
@@ -915,9 +917,9 @@ struct PadSide {
     clear_wanted_ours: bool,
     visor_was_down: bool,
     visor_ours: bool,
-    /// Hazards, windows, fuel, left signal, right signal, cruise.
-    extra_was_down: [bool; 6],
-    extra_ours: [bool; 6],
+    /// Hazards, windows, fuel, left signal, right signal, cruise, register vehicle.
+    extra_was_down: [bool; 7],
+    extra_ours: [bool; 7],
     cruise_tap: DoubleTapState,
     pad_soft: PadSoftThrottle,
 }
@@ -940,8 +942,8 @@ impl PadSide {
             clear_wanted_ours: false,
             visor_was_down: false,
             visor_ours: false,
-            extra_was_down: [false; 6],
-            extra_ours: [false; 6],
+            extra_was_down: [false; 7],
+            extra_ours: [false; 7],
             cruise_tap: DoubleTapState::new(),
             pad_soft: PadSoftThrottle::new(),
         }
@@ -958,8 +960,8 @@ struct StepOut {
     repair_triggered: bool,
     clear_wanted_triggered: bool,
     visor_toggled: bool,
-    /// Hazards, windows, fuel, left signal, right signal, cruise.
-    extra: [bool; 6],
+    /// Hazards, windows, fuel, left signal, right signal, cruise, register vehicle.
+    extra: [bool; 7],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -979,7 +981,7 @@ fn step(
     repair_btn_mask: u32,
     clear_wanted_btn_mask: u32,
     visor_btn_mask: u32,
-    extra_masks: [u32; 6],
+    extra_masks: [u32; 7],
     can_open_menu: bool,
 ) -> StepOut {
     let masks = [keys.0, keys.1];
@@ -992,7 +994,7 @@ fn step(
     let mut repair_triggered = false;
     let mut clear_wanted_triggered = false;
     let mut visor_toggled = false;
-    let mut extra = [false; 6];
+    let mut extra = [false; 7];
 
     let hands_off = hands_off_mask != 0 && (buttons & hands_off_mask != 0);
     if hands_off {
@@ -1252,6 +1254,21 @@ pub fn filter_pad(
         crate::overlay_menu::close_if_open();
     }
 
+    // If the Register Vehicle "No Garage Space" dialog is open, intercept pad navigation cleanly.
+    if crate::register_vehicle::filter_pad(buttons) {
+        f32_store(&TRIGGERS[0], 0.0);
+        f32_store(&TRIGGERS[1], 0.0);
+        return PadOut {
+            buttons: buttons & pad::MENU,
+            left_trigger: 0.0,
+            right_trigger: 0.0,
+            left_x: 0.0,
+            left_y: 0.0,
+            right_x: 0.0,
+            right_y: 0.0,
+        };
+    }
+
     // If our settings overlay is open, let it handle navigation buttons / mirror aim without
     // leaking triggers or sticks to the game (Right Stick stays free only in Mirror Aim Mode).
     if crate::overlay_menu::is_open() {
@@ -1398,6 +1415,7 @@ pub fn filter_pad(
             KEY_SIG_LEFT_BTN.load(Relaxed),
             KEY_SIG_RIGHT_BTN.load(Relaxed),
             KEY_CRUISE_BTN.load(Relaxed),
+            KEY_REGISTER_VEH_BTN.load(Relaxed),
         ],
         !menu,
     );
@@ -1432,6 +1450,9 @@ pub fn filter_pad(
     }
     if so.extra[4] && is_driver {
         SIG_RIGHT_REQ.store(true, Relaxed);
+    }
+    if so.extra[6] {
+        crate::register_vehicle::queue_register();
     }
     if so.extra[5] && is_driver {
         CRUISE_TOGGLE_REQ.store(true, Relaxed);
@@ -3513,7 +3534,7 @@ mod tests {
                 pad::Y,
                 pad::X,
                 pad::LB,
-                [pad::RS, pad::LS, pad::UP, 0, 0, 0],
+                [pad::RS, pad::LS, pad::UP, 0, 0, 0, 0],
                 true,
             )
         };
@@ -3665,7 +3686,7 @@ mod tests {
                 0,
                 0,
                 0,
-                [0; 6],
+                [0; 7],
                 true,
             )
         };
@@ -3764,7 +3785,7 @@ mod tests {
                 0,
                 pad::Y,
                 0,
-                [0; 6],
+                [0; 7],
                 true,
             )
         };

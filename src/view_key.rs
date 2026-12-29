@@ -73,7 +73,9 @@ fn handle_empty_key_count(now: Instant) -> u32 {
     }
     #[cfg(unix)]
     {
-        if crate::overlay_menu::is_open() && !crate::overlay_menu::is_aiming() {
+        if (crate::overlay_menu::is_open() && !crate::overlay_menu::is_aiming())
+            || crate::register_vehicle::is_dialog_open()
+        {
             return 0;
         }
     }
@@ -124,7 +126,7 @@ fn filter_keys(keys: &mut [KeyState], mut n: usize, now: Instant) -> usize {
     {
         if crate::overlay_menu::is_aiming() {
             n = remove_pred(keys, n, crate::overlay_menu::is_aim_vk);
-        } else if crate::overlay_menu::is_open() {
+        } else if crate::overlay_menu::is_open() || crate::register_vehicle::is_dialog_open() {
             return 0;
         }
     }

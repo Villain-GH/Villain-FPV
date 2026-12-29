@@ -18,6 +18,7 @@ mod driving_view;
 mod exposure;
 mod fov;
 mod fuel;
+mod gps;
 mod manual_gearbox;
 mod mileage;
 mod minimap;
@@ -25,6 +26,7 @@ mod mirrors;
 mod odometer;
 mod overlay_menu;
 mod phone_focus;
+mod register_vehicle;
 mod settings_file;
 mod shop;
 mod speedometer;
@@ -288,6 +290,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     driving_view::set_enabled(cfg.first_person_driving_only);
     exposure::apply_config(cfg);
     minimap::apply_config(cfg);
+    gps::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
     fov::apply_config(cfg);
     wheel::apply_config(cfg);
@@ -379,7 +382,7 @@ extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
         return false;
     }
     MOUSE_LMB.store((buttons & 1) != 0, Ordering::Release);
-    if overlay_menu::is_open() {
+    if overlay_menu::is_open() || register_vehicle::is_dialog_open() {
         if wheel != 0 {
             MOUSE_WHEEL.fetch_add(wheel, Ordering::AcqRel);
         }
@@ -391,7 +394,8 @@ extern "C" fn on_mouse(buttons: u8, _dx: i32, _dy: i32, wheel: i32) -> bool {
 #[cfg(unix)]
 extern "C" fn on_wheel(delta: i32) -> bool {
     use std::sync::atomic::Ordering;
-    if overlay_menu::is_open() && !overlay_menu::is_aiming() {
+    if (overlay_menu::is_open() && !overlay_menu::is_aiming()) || register_vehicle::is_dialog_open()
+    {
         MOUSE_WHEEL.fetch_add(delta, Ordering::AcqRel);
         return true;
     }
@@ -523,6 +527,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     shop::install(base, install);
     let exp = exposure::install(base, install);
     let mm = minimap::install(base, install);
+    let gps_ok = gps::install(base, install);
     let pf = phone_focus::start(base).is_ok();
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
@@ -537,7 +542,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     listeners.overlay = Some(on_overlay);
 
     log(&format!(
-        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, driving_view={}, mirrors={}, exposure={}, minimap={}, phone_focus={}, fov={}/3, lod_fix={}, wheel_steer={}, wheel_anim={}/3)",
+        "villain-fpv v{VERSION} loaded (ini={}, transmission={}, drivecam={}, driving_view={}, mirrors={}, exposure={}, minimap={}, gps={}, phone_focus={}, fov={}/3, lod_fix={}, wheel_steer={}, wheel_anim={}/3)",
         ini.display(),
         mg,
         dc,
@@ -545,6 +550,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         mir,
         exp,
         mm,
+        gps_ok,
         pf,
         fovs,
         lod,

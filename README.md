@@ -215,5 +215,6 @@ Every release is built by GitHub Actions from its tag; `SHA256SUMS.txt` on the r
 - **Gated manual transmission (`v0.2.1`):** 0xAuro ([0xAuro/NativeTransmission](https://github.com/0xAuro/NativeTransmission)), MonolithBI ([MonolithBI/Eq-Transmission-control](https://github.com/MonolithBI/Eq-Transmission-control)), and jackonick ([jackonick/Manual-6](https://github.com/jackonick/Manual-6), `b81bb19`), GPL-3.0-or-later.
 - **First-person driving camera (`fp-drivecam` v0.6.3):** Stygia ([reqlay/fp-drivecam](https://github.com/reqlay/fp-drivecam)), MIT (`src/drivecam/LICENSE-fp-drivecam`).
 - **Steering wheel 1:1 hooks, cabin wheel animation, tyre telemetry, & FFB design references:** kipavy ([kipavy/gta6-wheel](https://github.com/kipavy/gta6-wheel), GPL-3.0-or-later) and benzobak83 ([benzobak83/GTA6Wheel](https://github.com/benzobak83/GTA6Wheel), MIT).
+- **GPS waypoint routing (`x3GPS`):** Alexr03 ([Alexr03/x3GPS](https://github.com/Alexr03/x3GPS)), MIT.
 
 <p align="right"><a href="#top">Back to top</a></p>

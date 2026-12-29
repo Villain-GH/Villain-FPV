@@ -1442,8 +1442,7 @@ pub fn install(base: usize, inst: &mut Install) -> bool {
         );
     } else {
         // Verify `start_inner` prologue to confirm exact build 1.0.2.1 before hooking.
-        let inner_ok = crate::read_mem::<[u8; 16]>(base + START_INNER_RVA)
-            .is_some_and(|b| b == START_INNER_PROLOGUE);
+        let inner_ok = crate::call_site_ok(base, START_INNER_RVA, &START_INNER_PROLOGUE);
         if inner_ok {
             route_ok = unsafe {
                 inst.entry_ex(

@@ -1108,11 +1108,15 @@ pub mod veh_controls {
     // - 0x057b_d590(): pushes local-player wanted-cleared UI/audio notification.
     // - 0x04c0_e620(): CANCEL_ALL_POLICE_REPORTS body (stops scanner chatter).
     const CLEAR_ALL_WANTED_RVA: usize = 0x0236_7780;
-    const CLEAR_ALL_WANTED_PRO_LO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
-    const CLEAR_ALL_WANTED_PRO_HI: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x58];
+    const CLEAR_ALL_WANTED_PRO: [u8; 16] = [
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec,
+        0x58,
+    ];
     const CLEAR_ENTITY_HEAT_RVA: usize = 0x02af_50a0;
-    const CLEAR_ENTITY_HEAT_PRO_LO: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
-    const CLEAR_ENTITY_HEAT_PRO_HI: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
+    const CLEAR_ENTITY_HEAT_PRO: [u8; 16] = [
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec,
+        0x28,
+    ];
     const CLEAR_CRIME_RECORD_RVA: usize = 0x03eb_8810;
     const CLEAR_CRIME_RECORD_PRO: [u8; 8] = [0x53, 0x48, 0x83, 0xec, 0x20, 0x89, 0xd3, 0xe8];
     const END_LAW_RESPONSE_RVA: usize = 0x03eb_9720;
@@ -1181,11 +1185,15 @@ pub mod veh_controls {
         std::sync::atomic::AtomicBool::new(false);
 
     fn check(base: usize, rva: usize, pro: [u8; 8]) -> bool {
-        crate::read_mem::<[u8; 8]>(base + rva) == Some(pro)
+        crate::call_site_ok(base, rva, &pro)
     }
 
     fn check5(base: usize, rva: usize, pro: [u8; 5]) -> bool {
-        crate::read_mem::<[u8; 5]>(base + rva) == Some(pro)
+        crate::call_site_ok(base, rva, &pro)
+    }
+
+    fn check16(base: usize, rva: usize, pro: [u8; 16]) -> bool {
+        crate::call_site_ok(base, rva, &pro)
     }
 
     fn verified(base: usize) -> &'static Verified {
@@ -1207,10 +1215,8 @@ pub mod veh_controls {
                     && check(base, READ_DMG_PART_RVA, READ_DMG_PART_PRO)
                     && check(base, APPLY_DMG_PART_RVA, APPLY_DMG_PART_PRO),
                 veh_fix: check(base, VEH_FIX_RVA, VEH_FIX_PRO),
-                clear_wanted: check(base, CLEAR_ALL_WANTED_RVA, CLEAR_ALL_WANTED_PRO_LO)
-                    && check(base, CLEAR_ALL_WANTED_RVA + 8, CLEAR_ALL_WANTED_PRO_HI)
-                    && check(base, CLEAR_ENTITY_HEAT_RVA, CLEAR_ENTITY_HEAT_PRO_LO)
-                    && check(base, CLEAR_ENTITY_HEAT_RVA + 8, CLEAR_ENTITY_HEAT_PRO_HI)
+                clear_wanted: check16(base, CLEAR_ALL_WANTED_RVA, CLEAR_ALL_WANTED_PRO)
+                    && check16(base, CLEAR_ENTITY_HEAT_RVA, CLEAR_ENTITY_HEAT_PRO)
                     && check(base, CLEAR_CRIME_RECORD_RVA, CLEAR_CRIME_RECORD_PRO)
                     && check(base, END_LAW_RESPONSE_RVA, END_LAW_RESPONSE_PRO)
                     && check(base, BUDDY_GROUP_GET_RVA, BUDDY_GROUP_GET_PRO)

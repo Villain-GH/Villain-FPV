@@ -141,8 +141,13 @@ fn ptr_ok(p: usize) -> bool {
 }
 
 #[inline]
+fn addr_ok(addr: usize) -> bool {
+    addr >= 0x1_0000 && (addr >> 47) == 0
+}
+
+#[inline]
 fn read_at<T: Copy>(addr: usize) -> Option<T> {
-    if !ptr_ok(addr) {
+    if !addr_ok(addr) {
         return None;
     }
     crate::read_mem::<T>(addr)
@@ -154,7 +159,7 @@ fn read_global<T: Copy>(base: usize, rva: usize) -> Option<T> {
 }
 
 fn comp_lookup_raw(rows: usize, cols: usize, width: u32, handle: u32, col: u32) -> Option<usize> {
-    if !ptr_ok(rows) || !ptr_ok(cols) || width == 0 || col >= width {
+    if !addr_ok(rows) || (rows & 1) != 0 || !ptr_ok(cols) || width == 0 || col >= width {
         return None;
     }
     let idx = (handle & 0x1_FFFF) as usize;
@@ -1639,5 +1644,21 @@ mod tests {
         let pts: Vec<[f32; 3]> = (0..=40).map(|i| [0.0, i as f32 * 5.0, 0.0]).collect();
         let r = RouteLine::new(pts).unwrap();
         assert_eq!(r.next_turn(r.length()), None);
+    }
+
+    #[test]
+    fn addr_ok_allows_unaligned_byte_and_u16_field_offsets() {
+        let base: usize = 0x1_4000_0000;
+        // Odd byte offsets (like +0x155, +0x2FA49, +0x4D, +0x99) and odd u16 slots must pass addr_ok.
+        assert!(addr_ok(base + 0x155));
+        assert!(addr_ok(base + 0x2FA49));
+        assert!(addr_ok(base + 0x4D));
+        assert!(addr_ok(base + 0x99));
+        assert!(addr_ok(base + 2));
+        // ptr_ok still enforces 4-byte alignment for struct base pointers.
+        assert!(ptr_ok(base));
+        assert!(!ptr_ok(base + 0x155));
+        assert!(!addr_ok(0x100));
+        assert!(!addr_ok(usize::MAX));
     }
 }

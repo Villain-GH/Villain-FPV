@@ -6,8 +6,9 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const GAMEINPUT_SINGLETON_RVA: usize = 0x09ab_15e8;
 const KIND_KEYBOARD: u32 = 0x10;
@@ -15,8 +16,11 @@ const KIND_GAMEPAD: u32 = 0x4_0000;
 const GI_GET_CURRENT_READING_SLOT: usize = 4;
 const READING_RELEASE_SLOT: usize = 2;
 const READING_GET_INPUT_KIND_SLOT: usize = 3;
+const READING_SEQ_SLOT: usize = 4;
 const READING_GET_KEY_COUNT_SLOT: usize = 14;
 const READING_GET_KEY_STATE_SLOT: usize = 15;
+const CACHE_DEDUP_WINDOW: Duration = Duration::from_millis(4);
+const MAX_CACHED_KEYS: usize = 32;
 
 const VK_V: u8 = b'V';
 const SCAN_V: u32 = 0x2f;
@@ -47,13 +51,24 @@ type GetCurrentReadingFn =
     unsafe extern "win64" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
 type ReleaseFn = unsafe extern "win64" fn(*mut c_void) -> u32;
 type GetInputKindFn = unsafe extern "win64" fn(*mut c_void) -> u32;
+type ReadingSeqFn = unsafe extern "win64" fn(*mut c_void) -> u64;
 type GetKeyCountFn = unsafe extern "win64" fn(*mut c_void) -> u32;
 type GetKeyStateFn = unsafe extern "win64" fn(*mut c_void, u32, *mut KeyState) -> u32;
+
+#[derive(Clone, Copy)]
+struct LastKeyReading {
+    reading: usize,
+    seq: u64,
+    cached_at: Instant,
+    len: usize,
+    keys: [KeyState; MAX_CACHED_KEYS],
+}
 
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static COUNT_HOOKED: AtomicBool = AtomicBool::new(false);
 static ORIG: AtomicUsize = AtomicUsize::new(0);
 static ORIG_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LAST_KEY_READING: Mutex<Option<LastKeyReading>> = Mutex::new(None);
 
 /// Runs key-release edge tracking when `IGameInputReading::GetKeyCount` returns `0` on a keyboard
 /// reading. Without this, the title skips `GetKeyState` whenever zero keys are held, leaving
@@ -104,16 +119,82 @@ unsafe extern "win64" fn hk_get_key_count(this: *mut c_void) -> u32 {
     handle_empty_key_count(Instant::now())
 }
 
+/// Deduplicates repeated `GetKeyState` calls on the same `(reading, seq)` within `CACHE_DEDUP_WINDOW`.
+/// When another mod's `GetKeyCount` hook (such as Kerosene's `pads.cpp` `kGicStub`) chains into our
+/// `hk_get_key_state` and the title immediately calls `GetKeyState` on the same reading, replaying
+/// the cached filtered output avoids double-stepping edge triggers (hotkey latches, shift edges, `V` tap).
+fn dedup_filter_keys(
+    cache: &Mutex<Option<LastKeyReading>>,
+    reading: usize,
+    seq: u64,
+    keys: &mut [KeyState],
+    n: usize,
+    now: Instant,
+    filter: impl FnOnce(&mut [KeyState], usize, Instant) -> usize,
+) -> usize {
+    if seq != 0
+        && let Ok(mut guard) = cache.lock()
+    {
+        if let Some(prev) = *guard
+            && prev.reading == reading
+            && prev.seq == seq
+            && now.saturating_duration_since(prev.cached_at) < CACHE_DEDUP_WINDOW
+        {
+            let kept = prev.len.min(keys.len());
+            keys[..kept].copy_from_slice(&prev.keys[..kept]);
+            return kept;
+        }
+        let kept = filter(keys, n, now);
+        let stored_len = kept.min(MAX_CACHED_KEYS);
+        let mut stored = [KeyState {
+            scan_code: 0,
+            code_point: 0,
+            virtual_key: 0,
+            dead_key: false,
+        }; MAX_CACHED_KEYS];
+        stored[..stored_len].copy_from_slice(&keys[..stored_len]);
+        *guard = Some(LastKeyReading {
+            reading,
+            seq,
+            cached_at: now,
+            len: stored_len,
+            keys: stored,
+        });
+        return kept;
+    }
+    filter(keys, n, now)
+}
+
 unsafe extern "win64" fn hk_get_key_state(this: *mut c_void, max: u32, out: *mut KeyState) -> u32 {
     let orig: GetKeyStateFn = unsafe { std::mem::transmute(ORIG.load(Ordering::Acquire)) };
     let n = unsafe { orig(this, max, out) };
     if out.is_null() {
         return n;
     }
+    let seq = if !this.is_null() {
+        crate::read_mem::<usize>(this as usize)
+            .filter(|&v| v >= 0x10000)
+            .and_then(|vt| crate::read_mem::<usize>(vt + READING_SEQ_SLOT * size_of::<usize>()))
+            .filter(|&f| f >= 0x10000)
+            .map_or(0, |f| {
+                let get_seq: ReadingSeqFn = unsafe { std::mem::transmute(f) };
+                unsafe { get_seq(this) }
+            })
+    } else {
+        0
+    };
     // SAFETY: the title passes room for `max` keys and the original filled `n` of them.
     let keys = unsafe { std::slice::from_raw_parts_mut(out, max as usize) };
     let n = (n as usize).min(keys.len());
-    filter_keys(keys, n, Instant::now()) as u32
+    dedup_filter_keys(
+        &LAST_KEY_READING,
+        this as usize,
+        seq,
+        keys,
+        n,
+        Instant::now(),
+        filter_keys,
+    ) as u32
 }
 
 /// Applies overlay menu, transmission keyboard bindings, and View long press to one keyboard reading.
@@ -387,5 +468,73 @@ mod tests {
         assert!(open3);
         assert!(crate::overlay_menu::is_open());
         crate::overlay_menu::close_if_open();
+    }
+
+    #[test]
+    fn dedup_filter_keys_runs_once_per_reading_sequence() {
+        let cache = Mutex::new(None);
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+
+        // First call (e.g. Kerosene's GetKeyCount stub calling into hk_get_key_state) strips 'V'.
+        let mut buf1 = [key(b'W'), key(b'V'), key(b'D')];
+        let n1 = dedup_filter_keys(&cache, 0x1234_0000, 42, &mut buf1, 3, t0, |ks, n, _| {
+            calls += 1;
+            remove_vk(ks, n, b'V')
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(n1, 2);
+        assert_eq!((buf1[0].virtual_key, buf1[1].virtual_key), (b'W', b'D'));
+
+        // Immediate second call from the title on the same (reading, seq) replays cached result.
+        let mut buf2 = [key(b'W'), key(b'V'), key(b'D')];
+        let n2 = dedup_filter_keys(
+            &cache,
+            0x1234_0000,
+            42,
+            &mut buf2,
+            3,
+            t0 + Duration::from_millis(1),
+            |ks, n, _| {
+                calls += 1;
+                remove_vk(ks, n, b'V')
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(n2, 2);
+        assert_eq!((buf2[0].virtual_key, buf2[1].virtual_key), (b'W', b'D'));
+
+        // New sequence number runs filter again.
+        let mut buf3 = [key(b'W'), key(b'A')];
+        let n3 = dedup_filter_keys(
+            &cache,
+            0x1234_0000,
+            43,
+            &mut buf3,
+            2,
+            t0 + Duration::from_millis(1),
+            |_, n, _| {
+                calls += 1;
+                n
+            },
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(n3, 2);
+
+        // Same sequence after CACHE_DEDUP_WINDOW expires runs filter again.
+        let mut buf4 = [key(b'W')];
+        let _ = dedup_filter_keys(
+            &cache,
+            0x1234_0000,
+            43,
+            &mut buf4,
+            1,
+            t0 + Duration::from_millis(10),
+            |_, n, _| {
+                calls += 1;
+                n
+            },
+        );
+        assert_eq!(calls, 3);
     }
 }

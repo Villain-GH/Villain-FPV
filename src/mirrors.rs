@@ -557,38 +557,39 @@ pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
     ];
     let ok = checks
         .iter()
-        .all(|&(rva, expected)| crate::read_mem::<[u8; 8]>(base + rva) == Some(expected));
+        .all(|&(rva, expected)| crate::call_site_ok(base, rva, &expected));
     if ok {
         BASE.store(base, Ordering::Release);
-        let seat_ok = crate::read_mem::<[u8; 8]>(base + RVA_SEAT_COMP) == Some(PROLOGUE_SEAT_COMP);
+        let seat_ok = crate::call_site_ok(base, RVA_SEAT_COMP, &PROLOGUE_SEAT_COMP);
         SEAT_COMP_OK.store(seat_ok, Ordering::Release);
-        let win_state_ok = crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_COMP)
-            == Some(PROLOGUE_WINDOW_COMP)
-            && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_PART_ANIM_IDX)
-                == Some(PROLOGUE_WINDOW_PART_ANIM_IDX)
-            && crate::read_mem::<[u8; 8]>(base + RVA_WINDOW_ANIM_OBJ)
-                == Some(PROLOGUE_WINDOW_ANIM_OBJ);
+        let win_state_ok = crate::call_site_ok(base, RVA_WINDOW_COMP, &PROLOGUE_WINDOW_COMP)
+            && crate::call_site_ok(
+                base,
+                RVA_WINDOW_PART_ANIM_IDX,
+                &PROLOGUE_WINDOW_PART_ANIM_IDX,
+            )
+            && crate::call_site_ok(base, RVA_WINDOW_ANIM_OBJ, &PROLOGUE_WINDOW_ANIM_OBJ);
         WINDOW_STATE_OK.store(win_state_ok, Ordering::Release);
         let fold_ok = [
             (RVA_PART_ANIMS, PROLOGUE_PART_ANIMS),
             (RVA_SET_PART_ANIM, PROLOGUE_SET_PART_ANIM),
         ]
         .iter()
-        .all(|&(rva, expected)| crate::read_mem::<[u8; 8]>(base + rva) == Some(expected));
+        .all(|&(rva, expected)| crate::call_site_ok(base, rva, &expected));
         FOLD_OK.store(fold_ok, Ordering::Release);
-        let rest_ok = crate::read_mem::<[u8; 8]>(base + RVA_BONE_DATA) == Some(PROLOGUE_BONE_DATA);
+        let rest_ok = crate::call_site_ok(base, RVA_BONE_DATA, &PROLOGUE_BONE_DATA);
         REST_POSE_OK.store(rest_ok, Ordering::Release);
-        let break_hide_ok = crate::read_mem::<[u8; 8]>(base + RVA_BREAK_HIDE_COMP)
-            == Some(PROLOGUE_BREAK_HIDE_COMP);
+        let break_hide_ok =
+            crate::call_site_ok(base, RVA_BREAK_HIDE_COMP, &PROLOGUE_BREAK_HIDE_COMP);
         BREAK_HIDE_COMP_OK.store(break_hide_ok, Ordering::Release);
-        let clear_subtree_ok = crate::read_mem::<[u8; 8]>(base + RVA_CLEAR_BONE_SUBTREE)
-            == Some(PROLOGUE_CLEAR_BONE_SUBTREE);
+        let clear_subtree_ok =
+            crate::call_site_ok(base, RVA_CLEAR_BONE_SUBTREE, &PROLOGUE_CLEAR_BONE_SUBTREE);
         CLEAR_SUBTREE_OK.store(clear_subtree_ok, Ordering::Release);
-        let part_clear_ok = crate::read_mem::<[u8; 8]>(base + RVA_PART_CLEAR_FLAG)
-            == Some(PROLOGUE_PART_CLEAR_FLAG);
+        let part_clear_ok =
+            crate::call_site_ok(base, RVA_PART_CLEAR_FLAG, &PROLOGUE_PART_CLEAR_FLAG);
         PART_CLEAR_OK.store(part_clear_ok, Ordering::Release);
-        let bitbuf_clear_ok = crate::read_mem::<[u8; 8]>(base + RVA_BITBUF_CLEAR_BIT)
-            == Some(PROLOGUE_BITBUF_CLEAR_BIT);
+        let bitbuf_clear_ok =
+            crate::call_site_ok(base, RVA_BITBUF_CLEAR_BIT, &PROLOGUE_BITBUF_CLEAR_BIT);
         BITBUF_CLEAR_OK.store(bitbuf_clear_ok, Ordering::Release);
         let repair_unhide_ok = clear_subtree_ok || part_clear_ok || bitbuf_clear_ok;
         READY.store(true, Ordering::Release);
@@ -1091,7 +1092,7 @@ fn all_down(rolling: [bool; 4], is_down: impl Fn(i32) -> bool) -> Option<bool> {
 /// same list it does, since rear glass on many cars does not open.
 unsafe fn rolling_windows(base: usize, veh_ptr: u64, veh_handle: u32) -> [bool; 4] {
     let mut rolling = [false; 4];
-    let ok = |rva: usize, pro: [u8; 8]| crate::read_mem::<[u8; 8]>(base + rva) == Some(pro);
+    let ok = |rva: usize, pro: [u8; 8]| crate::call_site_ok(base, rva, &pro);
     if !WINDOW_STATE_OK.load(Ordering::Relaxed)
         || !ok(RVA_ROLL_ALL_WINDOWS, PROLOGUE_ROLL_ALL_WINDOWS)
         || !ok(RVA_VEHICLE_COMP, PROLOGUE_VEHICLE_COMP)

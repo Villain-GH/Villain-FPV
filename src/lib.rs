@@ -264,6 +264,63 @@ pub(crate) fn read_mem<T: Copy>(addr: usize) -> Option<T> {
     host.read(addr, slice).then(|| unsafe { out.assume_init() })
 }
 
+/// Whether `live` begins with a recognized x86_64 foreign detour written by another loader/mod
+/// (VISE, ViceHook, VISF, Kerosene, MinHook, SafetyHook, PengVIn):
+/// - 5-byte `E9 <rel32>` (`jmp rel32`)
+/// - 14-byte `FF 25 00 00 00 00 <u64>` (`jmp qword ptr [rip+0]` with valid target >= `0x10000`)
+/// - 6-byte `FF 25 <disp32>` (`jmp qword ptr [rip+disp32]`, non-zero disp)
+/// - 12-byte `48 B8 <u64> FF E0` (`movabs rax, <target>; jmp rax` with valid target >= `0x10000`)
+pub(crate) fn is_foreign_detour(live: &[u8]) -> bool {
+    if live.len() < 5 {
+        return false;
+    }
+    if live[0] == 0xE9 {
+        return true;
+    }
+    if live.len() >= 14 && live[..6] == [0xFF, 0x25, 0, 0, 0, 0] {
+        let target = u64::from_le_bytes(live[6..14].try_into().unwrap());
+        return target >= 0x1_0000;
+    }
+    if live.len() >= 6 && live[0] == 0xFF && live[1] == 0x25 && live[2..6] != [0, 0, 0, 0] {
+        return true;
+    }
+    if live.len() >= 12
+        && live[0] == 0x48
+        && live[1] == 0xB8
+        && live[10] == 0xFF
+        && live[11] == 0xE0
+    {
+        let target = u64::from_le_bytes(live[2..10].try_into().unwrap());
+        return target >= 0x1_0000;
+    }
+    false
+}
+
+/// Whether `live` matches `want`, or begins with a foreign detour at the routine entry.
+/// Only for routines we CALL and never patch ourselves.
+pub(crate) fn call_bytes_ok(live: &[u8], want: &[u8]) -> bool {
+    if live.len() < want.len() || want.len() < 5 {
+        return false;
+    }
+    live[..want.len()] == *want || is_foreign_detour(live)
+}
+
+/// Verifies a called-only routine at `base + rva`: accepts either the exact expected retail
+/// prologue or a foreign x86_64 detour (VISE, ViceHook, VISF, Kerosene, MinHook, SafetyHook).
+/// Never use this for sites we patch ourselves.
+pub(crate) fn call_site_ok<const N: usize>(base: usize, rva: usize, want: &[u8; N]) -> bool {
+    let Some(addr) = base.checked_add(rva) else {
+        return false;
+    };
+    let Some(live) = read_mem::<[u8; N]>(addr) else {
+        return false;
+    };
+    if call_bytes_ok(&live, want) {
+        return true;
+    }
+    N < 14 && read_mem::<[u8; 14]>(addr).is_some_and(|wide| is_foreign_detour(&wide))
+}
+
 pub(crate) fn write_mem<T: Copy>(addr: usize, val: T) -> bool {
     if addr < 0x10000 {
         return false;
@@ -612,5 +669,45 @@ mod tests {
         let out = fov::remap(49.55, 49.55, 95.0).unwrap();
         let expected = fov::hfov_to_vfov(95.0);
         assert!((out - expected).abs() < 0.02);
+    }
+
+    #[test]
+    fn call_bytes_ok_accepts_exact_and_four_foreign_detour_shapes() {
+        use super::call_bytes_ok;
+        let want: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
+        assert!(call_bytes_ok(&want, &want));
+
+        // 5-byte jmp rel32 (MinHook / SafetyHook / PengVIn / VISE NearHook)
+        let rel32 = [0xE9, 0x10, 0x20, 0x00, 0x00, 0x90, 0x90, 0x90];
+        assert!(call_bytes_ok(&rel32, &want));
+
+        // 6-byte jmp [rip+disp32] (MinHook / SafetyHook / VISF / ViceHook)
+        let rip_disp = [0xFF, 0x25, 0x02, 0x00, 0x00, 0x00, 0x90, 0x90];
+        assert!(call_bytes_ok(&rip_disp, &want));
+
+        // 14-byte jmp [rip+0]; <u64> (VISE / Detours / SafetyHook far)
+        let mut far14 = [0u8; 14];
+        far14[..6].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
+        far14[6..14].copy_from_slice(&0x1_4000_1234u64.to_le_bytes());
+        assert!(call_bytes_ok(&far14, &want));
+
+        // Rejects null/low target in 14-byte jmp [rip+0]
+        let mut bad_far = [0u8; 14];
+        bad_far[..6].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
+        bad_far[6..14].copy_from_slice(&0x100u64.to_le_bytes());
+        assert!(!call_bytes_ok(&bad_far, &want));
+
+        // 12-byte movabs rax, <u64>; jmp rax
+        let mut mov_jmp = [0u8; 14];
+        mov_jmp[0] = 0x48;
+        mov_jmp[1] = 0xB8;
+        mov_jmp[2..10].copy_from_slice(&0x7FF6_1234_5678u64.to_le_bytes());
+        mov_jmp[10] = 0xFF;
+        mov_jmp[11] = 0xE0;
+        assert!(call_bytes_ok(&mov_jmp, &want));
+
+        // Rejects mismatched non-detour bytes (wrong build / garbage)
+        let wrong = [0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x20];
+        assert!(!call_bytes_ok(&wrong, &want));
     }
 }

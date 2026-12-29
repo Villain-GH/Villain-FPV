@@ -158,8 +158,13 @@ fn ptr_ok(p: usize) -> bool {
 }
 
 #[inline]
+fn addr_ok(addr: usize) -> bool {
+    addr >= 0x1_0000 && (addr >> 47) == 0
+}
+
+#[inline]
 fn read_at<T: Copy>(addr: usize) -> Option<T> {
-    if !ptr_ok(addr) {
+    if !addr_ok(addr) {
         return None;
     }
     crate::read_mem::<T>(addr)
@@ -187,7 +192,7 @@ fn verify_prologues(base: usize) -> bool {
         ("REMOVE_MARKER", RVA_REMOVE_MARKER, PROLOGUE_REMOVE_MARKER),
     ];
     for &(name, rva, expected) in checks {
-        if crate::read_mem::<[u8; 8]>(base + rva) != Some(expected) {
+        if !crate::call_site_ok(base, rva, &expected) {
             UNSUPPORTED.store(true, Ordering::Release);
             crate::log(&format!(
                 "gps_arrows: prologue mismatch for {name} at +{rva:#x}; world arrows disabled"
@@ -1462,5 +1467,14 @@ mod tests {
         assert!(s.seen(V3::new(0.0, 0.0, 0.0), false));
         assert!(!s.seen(V3::new(0.0, 40.0, 0.0), true)); // behind
         assert!(!s.seen(V3::new(0.0, 15.0, 0.0), true)); // too close (< 8 m)
+    }
+
+    #[test]
+    fn addr_ok_allows_unaligned_byte_offsets() {
+        let base: usize = 0x1_4000_0000;
+        assert!(addr_ok(base + GPS_ON_MAP_OFF));
+        assert!(addr_ok(base + 1));
+        assert!(!ptr_ok(base + GPS_ON_MAP_OFF));
+        assert!(!addr_ok(0x100));
     }
 }

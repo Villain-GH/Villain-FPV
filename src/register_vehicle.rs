@@ -481,7 +481,7 @@ fn classify_ancestors(owner_slot: u32, chain: &[(u32, u32)]) -> SlotKind {
 // ---- Signature verification & memory readers -------------------------------
 
 fn check_bytes<const N: usize>(base: usize, rva: usize, expected: &[u8; N]) -> bool {
-    crate::read_mem::<[u8; N]>(base + rva).is_some_and(|b| b == *expected)
+    crate::call_site_ok(base, rva, expected)
 }
 
 fn tx_supported(base: usize) -> bool {

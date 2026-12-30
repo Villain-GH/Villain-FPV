@@ -751,6 +751,8 @@ enum ItemId {
     // HUD
     SpeedoLayout,
     SpeedoLayoutBike,
+    SpeedoLayoutBoat,
+    SpeedoLayoutAir,
     SpeedoLayoutVehicle,
     ResetVehicleLayouts,
     SpeedoUnits,
@@ -973,8 +975,10 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
         Tab::Styles => vec![
             Header("DEFAULT STYLE"),
             Item(SpeedoLayout),
-            Header("MOTORCYCLES"),
+            Header("BY VEHICLE TYPE"),
             Item(SpeedoLayoutBike),
+            Item(SpeedoLayoutBoat),
+            Item(SpeedoLayoutAir),
             Header("THIS VEHICLE"),
             Item(SpeedoLayoutVehicle),
             Item(ResetVehicleLayouts),
@@ -3506,6 +3510,30 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoLayoutBoat => {
+            config::update_live(
+                |c| {
+                    c.speedometer_layout_boat = config::SpeedoLayout::cycle_optional(
+                        c.speedometer_layout_boat,
+                        step_dir >= 0,
+                    );
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoLayoutAir => {
+            config::update_live(
+                |c| {
+                    c.speedometer_layout_air = config::SpeedoLayout::cycle_optional(
+                        c.speedometer_layout_air,
+                        step_dir >= 0,
+                    );
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
         SpeedoUnits => {
             config::update_live(
                 |c| {
@@ -3683,6 +3711,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.speedometer_popup_avoid = def.speedometer_popup_avoid;
                     c.speedometer_layout = def.speedometer_layout;
                     c.speedometer_layout_bike = def.speedometer_layout_bike;
+                    c.speedometer_layout_boat = def.speedometer_layout_boat;
+                    c.speedometer_layout_air = def.speedometer_layout_air;
                     c.speedometer_scale = def.speedometer_scale;
                     c.speedometer_opacity = def.speedometer_opacity;
                     c.speedometer_x = def.speedometer_x;
@@ -4926,11 +4956,31 @@ fn build_rows(
                 false,
             ),
             SpeedoLayoutBike => RowRender::item(
-                "Bike Layout",
+                "Motorcycles",
                 format!(
                     "< {} >",
                     cfg.speedometer_layout_bike
-                        .map_or("Same As Cars", config::SpeedoLayout::display_name)
+                        .map_or("Default", config::SpeedoLayout::display_name)
+                ),
+                ValueTone::Normal,
+                false,
+            ),
+            SpeedoLayoutBoat => RowRender::item(
+                "Boats",
+                format!(
+                    "< {} >",
+                    cfg.speedometer_layout_boat
+                        .map_or("Default", config::SpeedoLayout::display_name)
+                ),
+                ValueTone::Normal,
+                false,
+            ),
+            SpeedoLayoutAir => RowRender::item(
+                "Aircraft",
+                format!(
+                    "< {} >",
+                    cfg.speedometer_layout_air
+                        .map_or("Default", config::SpeedoLayout::display_name)
                 ),
                 ValueTone::Normal,
                 false,
@@ -6378,11 +6428,15 @@ fn item_description(id: ItemId) -> &'static str {
             "Cycles speedometer style: Dial, Forza, NFS, Sport TFT, Retro Clocks, Man6, Gear, or Off."
         }
         SpeedoLayoutVehicle => {
-            "Gives the vehicle you are in its own style, remembered by model. Default uses the motorcycle or main style."
+            "Gives the vehicle you are in its own style, remembered by model. Default uses the style for its type, or the main one."
         }
         ResetVehicleLayouts => "Clears every vehicle's own style.",
         SpeedoLayoutBike => {
-            "The style used on motorcycles. Same As Cars keeps the one above; Sport TFT and Retro Clocks are made for bikes."
+            "The style used on motorcycles. Default keeps the main style; Sport TFT and Retro Clocks are made for bikes."
+        }
+        SpeedoLayoutBoat => "The style used on boats. Default keeps the main style.",
+        SpeedoLayoutAir => {
+            "The style used in planes and helicopters. Default keeps the main style."
         }
         SpeedoUnits => "Speed & odometer display units (MPH, KMH, or OFF).",
         SpeedoBoatKnots => {

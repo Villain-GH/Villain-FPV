@@ -3,7 +3,7 @@
 //!   center gear ring, MAN/AUTO tag, big speed readout, and curved NOS + Fuel/Charge side arcs.
 //! - Compact `man6` layout: gear, mode, RPM, speed, segmented rev bar, NOS & Fuel/Charge bars.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ struct Reading {
     fuel: Option<Tank>,
     /// The game's turbo level, `-1.0` (vacuum) to `1.0` (full boost); `None` without a turbo.
     boost: Option<f32>,
-    /// The player is on a motorcycle.
-    bike: bool,
+    /// What kind of vehicle the player is in, for the layout of its kind.
+    kind: LayoutKind,
     /// The vehicle's model hash, `0` when not known.
     model: u32,
 }
@@ -75,7 +75,7 @@ const DEMO: Reading = Reading {
         electric: false,
     }),
     boost: Some(0.45),
-    bike: false,
+    kind: LayoutKind::Other,
     model: 0,
 };
 
@@ -115,6 +115,8 @@ struct State {
     gps_route_hud: bool,
     layout: SpeedoLayout,
     layout_bike: Option<SpeedoLayout>,
+    layout_boat: Option<SpeedoLayout>,
+    layout_air: Option<SpeedoLayout>,
     scale: f32,
     opacity: f32,
     pos_x: f32,
@@ -157,6 +159,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     gps_route_hud: true,
     layout: SpeedoLayout::Dial,
     layout_bike: None,
+    layout_boat: None,
+    layout_air: None,
     scale: 1.0,
     opacity: 0.80,
     pos_x: 98.0,
@@ -225,6 +229,8 @@ pub fn apply_config(cfg: &Config) {
     s.gps_route_hud = cfg.gps_route_hud;
     s.layout = cfg.speedometer_layout;
     s.layout_bike = cfg.speedometer_layout_bike;
+    s.layout_boat = cfg.speedometer_layout_boat;
+    s.layout_air = cfg.speedometer_layout_air;
     s.scale = cfg.speedometer_scale;
     s.opacity = cfg.speedometer_opacity;
     s.pos_x = cfg.speedometer_x;
@@ -366,15 +372,55 @@ fn rpm_scale(redline: u32) -> Scale {
     }
 }
 
-/// Set while the player is on a motorcycle, and to the model of the vehicle, so the cycle key
-/// changes the layout that applies.
-static ON_BIKE: AtomicBool = AtomicBool::new(false);
+/// The kinds of vehicle that can have a layout of their own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutKind {
+    Other = 0,
+    Bike = 1,
+    Boat = 2,
+    Air = 3,
+}
+
+impl LayoutKind {
+    fn of(class: crate::drivecam::VehicleClass) -> Self {
+        use crate::drivecam::VehicleClass;
+        match class {
+            VehicleClass::Motorbike => Self::Bike,
+            c if c.is_watercraft() => Self::Boat,
+            c if c.is_aircraft() => Self::Air,
+            _ => Self::Other,
+        }
+    }
+
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Bike,
+            2 => Self::Boat,
+            3 => Self::Air,
+            _ => Self::Other,
+        }
+    }
+
+    /// The layout of this kind in `c`, where it has one.
+    fn slot(self, c: &mut Config) -> Option<&mut Option<SpeedoLayout>> {
+        match self {
+            Self::Bike => Some(&mut c.speedometer_layout_bike),
+            Self::Boat => Some(&mut c.speedometer_layout_boat),
+            Self::Air => Some(&mut c.speedometer_layout_air),
+            Self::Other => None,
+        }
+    }
+}
+
+/// The kind and the model of the vehicle the player is in, so the cycle key changes the layout
+/// that applies.
+static ON_KIND: AtomicU8 = AtomicU8::new(0);
 static ON_MODEL: AtomicU32 = AtomicU32::new(0);
 
 /// Cycles speedometer layout in-game (`dial -> forza -> nfs -> sport -> retro -> truck -> man6 ->
 /// gear -> off`) and persists the choice to `villain_fpv.ini`. It cycles the layout that applies
-/// to the vehicle: its own if it has one, else the motorcycle one on a motorcycle that has one,
-/// else the main one.
+/// to the vehicle: its own if it has one, else the one for its kind (motorcycle, boat, aircraft)
+/// if that has one, else the main one.
 pub fn cycle_layout() {
     let model = ON_MODEL.load(Ordering::Relaxed);
     if let Some(own) = crate::vehicle_layouts::get(model) {
@@ -383,21 +429,23 @@ pub fn cycle_layout() {
         crate::log(&format!("speedometer: cycled layout -> {}", next.as_ini()));
         return;
     }
-    let bike = ON_BIKE.load(Ordering::Relaxed);
-    let cfg = crate::config::update_live(
-        |c| match c.speedometer_layout_bike {
-            Some(l) if bike => c.speedometer_layout_bike = Some(l.next_cycle()),
-            _ => c.speedometer_layout = c.speedometer_layout.next_cycle(),
+    let kind = LayoutKind::from_code(ON_KIND.load(Ordering::Relaxed));
+    let mut shown = SpeedoLayout::Dial;
+    crate::config::update_live(
+        |c| {
+            if let Some(slot) = kind.slot(c)
+                && let Some(l) = *slot
+            {
+                *slot = Some(l.next_cycle());
+                shown = l.next_cycle();
+            } else {
+                c.speedometer_layout = c.speedometer_layout.next_cycle();
+                shown = c.speedometer_layout;
+            }
         },
         true,
     );
-    crate::log(&format!(
-        "speedometer: cycled layout -> {}",
-        match cfg.speedometer_layout_bike {
-            Some(l) if bike => l.as_ini(),
-            _ => cfg.speedometer_layout.as_ini(),
-        }
-    ));
+    crate::log(&format!("speedometer: cycled layout -> {}", shown.as_ini()));
 }
 
 fn gear_text(r: &Reading) -> String {
@@ -514,7 +562,7 @@ impl State {
             } else {
                 None
             },
-            bike: seat.is_some_and(|(class, _)| class == crate::drivecam::VehicleClass::Motorbike),
+            kind: seat.map_or(LayoutKind::Other, |(class, _)| LayoutKind::of(class)),
             model: seat.map_or(0, |(_, hash)| hash),
         })
     }
@@ -524,7 +572,10 @@ pub fn draw(ov: &Overlay, base: usize) {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let menu_open = crate::overlay_menu::is_open();
     if s.units == SpeedoUnits::Off
-        || (s.layout == SpeedoLayout::Off && s.layout_bike.is_none_or(|l| l == SpeedoLayout::Off))
+        || (s.layout == SpeedoLayout::Off
+            && [s.layout_bike, s.layout_boat, s.layout_air]
+                .iter()
+                .all(|l| l.is_none_or(|l| l == SpeedoLayout::Off)))
         || ov.width <= 0.0
         || ov.height <= 0.0
     {
@@ -578,10 +629,15 @@ pub fn draw(ov: &Overlay, base: usize) {
         s.dodge_dy = 0.0;
         return;
     };
-    ON_BIKE.store(r.bike, Ordering::Relaxed);
+    ON_KIND.store(r.kind as u8, Ordering::Relaxed);
     ON_MODEL.store(r.model, Ordering::Relaxed);
     let layout = crate::vehicle_layouts::get(r.model)
-        .or(if r.bike { s.layout_bike } else { None })
+        .or(match r.kind {
+            LayoutKind::Bike => s.layout_bike,
+            LayoutKind::Boat => s.layout_boat,
+            LayoutKind::Air => s.layout_air,
+            LayoutKind::Other => None,
+        })
         .unwrap_or(s.layout);
     if layout == SpeedoLayout::Off {
         return;
@@ -1775,6 +1831,23 @@ fn ease_needle(current: f32, target: f32, dt_secs: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bikes_boats_and_aircraft_have_a_layout_kind_of_their_own() {
+        use crate::drivecam::VehicleClass as C;
+        for (class, kind) in [
+            (C::Motorbike, LayoutKind::Bike),
+            (C::Watercraft, LayoutKind::Boat),
+            (C::Plane, LayoutKind::Air),
+            (C::Helicopter, LayoutKind::Air),
+            (C::Car, LayoutKind::Other),
+            (C::Quad, LayoutKind::Other),
+            (C::Bicycle, LayoutKind::Other),
+        ] {
+            assert!(LayoutKind::of(class) == kind);
+            assert!(LayoutKind::from_code(kind as u8) == kind);
+        }
+    }
 
     #[test]
     fn ease_needle_is_frame_rate_independent_and_snaps_when_converged() {

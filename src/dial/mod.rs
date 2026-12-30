@@ -603,7 +603,7 @@ impl Painter {
         let (panel_w, panel_h) = match style {
             Style::Sport | Style::Retro | Style::Truck => {
                 let (w, h) = moto::logical(style);
-                (w * ZOOM, h * ZOOM)
+                (w * ZOOM * moto::SCALE, h * ZOOM * moto::SCALE)
             }
             _ => (dial.width() as f32, HEIGHT as f32),
         };
@@ -613,7 +613,14 @@ impl Painter {
         let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
             let mut c = Canvas::new(rgba, w as i32, h as i32);
             if matches!(style, Style::Sport | Style::Retro | Style::Truck) {
-                moto::face(&mut c, (pad * k, pad * k), unit, dial, layer, style);
+                moto::face(
+                    &mut c,
+                    (pad * k, pad * k),
+                    unit * moto::SCALE,
+                    dial,
+                    layer,
+                    style,
+                );
                 return;
             }
             let dial_x = dial.width() as f32 / ZOOM - SIZE;
@@ -660,7 +667,7 @@ impl Painter {
 pub fn face_bottom(style: Style, k: f32) -> f32 {
     let k = k.clamp(0.4, 3.0);
     let units = match style {
-        Style::Sport | Style::Retro | Style::Truck => moto::face_bottom(style),
+        Style::Sport | Style::Retro | Style::Truck => moto::face_bottom(style) * moto::SCALE,
         _ => SIZE,
     };
     6.0 * k + units * k * ZOOM

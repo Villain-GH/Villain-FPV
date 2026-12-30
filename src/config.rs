@@ -438,8 +438,11 @@ pub struct Config {
     pub speedometer_boost_all: bool,
     pub speedometer_popup_avoid: SpeedoPopupMode,
     pub speedometer_layout: SpeedoLayout,
-    /// The layout on a motorcycle; `None` uses `speedometer_layout` there too.
+    /// The layout on a motorcycle, on a boat and in an aircraft; `None` uses `speedometer_layout`
+    /// there too.
     pub speedometer_layout_bike: Option<SpeedoLayout>,
+    pub speedometer_layout_boat: Option<SpeedoLayout>,
+    pub speedometer_layout_air: Option<SpeedoLayout>,
     pub speedometer_scale: f32,
     pub speedometer_opacity: f32,
     pub speedometer_x: f32,
@@ -559,6 +562,8 @@ impl Default for Config {
             speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_layout_bike: None,
+            speedometer_layout_boat: None,
+            speedometer_layout_air: None,
             speedometer_scale: 1.0,
             speedometer_opacity: 0.80,
             speedometer_x: 98.0,
@@ -731,10 +736,21 @@ impl Config {
                     }
                 }
                 "speedometer_layout_bike" | "speedo_layout_bike" | "bike_layout" => {
-                    if matches!(val.trim().to_ascii_lowercase().as_str(), "same" | "auto") {
-                        cfg.speedometer_layout_bike = None;
-                    } else if let Some(l) = SpeedoLayout::parse(val) {
-                        cfg.speedometer_layout_bike = Some(l);
+                    if let Some(l) = parse_class_layout(val) {
+                        cfg.speedometer_layout_bike = l;
+                    }
+                }
+                "speedometer_layout_boat" | "speedo_layout_boat" | "boat_layout" => {
+                    if let Some(l) = parse_class_layout(val) {
+                        cfg.speedometer_layout_boat = l;
+                    }
+                }
+                "speedometer_layout_air"
+                | "speedo_layout_air"
+                | "air_layout"
+                | "aircraft_layout" => {
+                    if let Some(l) = parse_class_layout(val) {
+                        cfg.speedometer_layout_air = l;
                     }
                 }
                 "dial_color_low" => {
@@ -1663,6 +1679,18 @@ impl Config {
                     .to_owned(),
             ),
             (
+                "speedometer_layout_boat",
+                cfg.speedometer_layout_boat
+                    .map_or("same", SpeedoLayout::as_ini)
+                    .to_owned(),
+            ),
+            (
+                "speedometer_layout_air",
+                cfg.speedometer_layout_air
+                    .map_or("same", SpeedoLayout::as_ini)
+                    .to_owned(),
+            ),
+            (
                 "speedometer_scale",
                 settings_file::num(cfg.speedometer_scale, 2),
             ),
@@ -2026,6 +2054,15 @@ impl Config {
     }
 }
 
+/// A layout for a kind of vehicle: `same` for none, else a layout's name. `None` for neither.
+fn parse_class_layout(val: &str) -> Option<Option<SpeedoLayout>> {
+    if matches!(val.trim().to_ascii_lowercase().as_str(), "same" | "auto") {
+        Some(None)
+    } else {
+        SpeedoLayout::parse(val).map(Some)
+    }
+}
+
 fn parse_wheel_btn(val: &str) -> Option<u8> {
     let lo = val.trim().to_ascii_lowercase();
     if matches!(lo.as_str(), "0" | "off" | "none" | "false") {
@@ -2159,6 +2196,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
         speedometer_layout: SpeedoLayout::Dial,
         speedometer_layout_bike: None,
+        speedometer_layout_boat: None,
+        speedometer_layout_air: None,
         speedometer_scale: 1.0,
         speedometer_opacity: 0.80,
         speedometer_x: 98.0,
@@ -2740,17 +2779,21 @@ mod tests {
     }
 
     #[test]
-    fn the_motorcycle_layout_saves_and_loads() {
+    fn the_layouts_for_bikes_boats_and_aircraft_save_and_load() {
         let cfg = Config {
             speedometer_layout_bike: Some(SpeedoLayout::Sport),
+            speedometer_layout_boat: Some(SpeedoLayout::Truck),
+            speedometer_layout_air: Some(SpeedoLayout::Retro),
             ..Config::default()
         };
         let saved = Config::update_ini_text(Config::default_ini(), &cfg);
         assert!(saved.contains("speedometer_layout_bike = sport"));
-        assert_eq!(
-            Config::parse(&saved).speedometer_layout_bike,
-            Some(SpeedoLayout::Sport)
-        );
+        assert!(saved.contains("speedometer_layout_boat = truck"));
+        assert!(saved.contains("speedometer_layout_air = retro"));
+        let back = Config::parse(&saved);
+        assert_eq!(back.speedometer_layout_bike, Some(SpeedoLayout::Sport));
+        assert_eq!(back.speedometer_layout_boat, Some(SpeedoLayout::Truck));
+        assert_eq!(back.speedometer_layout_air, Some(SpeedoLayout::Retro));
         assert_eq!(
             Config::parse("bike_layout = same\n").speedometer_layout_bike,
             None

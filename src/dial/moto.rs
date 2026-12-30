@@ -19,6 +19,10 @@ const RETRO_H: f32 = 154.0;
 const TRUCK_W: f32 = 300.0;
 const TRUCK_H: f32 = 146.0;
 
+/// How big the panels are next to their design units: they are wider than the round dial, so they
+/// are drawn a fifth smaller to take up about as much of the screen.
+pub(super) const SCALE: f32 = 0.8;
+
 /// The panel's size in the dial's design units, before scaling.
 pub(super) fn logical(style: Style) -> (f32, f32) {
     match style {
@@ -178,7 +182,7 @@ fn sport(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         let step = u32::from(dial.scale.step.max(1));
         let steps = (u32::from(dial.scale.top.max(1)) / step).max(1);
         let every = if steps > 14 { 2 } else { 1 };
-        let label = 0.36 * unit;
+        let label = 0.45 * unit;
         for n in (0..=steps).step_by(every) {
             let value = n * step / u32::from(dial.scale.per.max(1));
             let x = BAR_LEFT + (BAR_RIGHT - BAR_LEFT - SEGMENT_GAP) * n as f32 / steps as f32;
@@ -516,7 +520,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
         } else {
             1
         };
-        let label = 0.62 * u;
+        let label = 0.70 * u;
         for n in (0..=steps).step_by(every) {
             let a = angle(n as f32 / steps as f32);
             let value = n * u32::from(spec.scale.step) / u32::from(spec.scale.per.max(1));
@@ -535,8 +539,8 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
         c.text(
             &[(spec.caption, mix(text, face, 0.35))],
             centre.0,
-            centre.1 + 0.25 * radius - 7.0 * 0.5 * u,
-            0.5 * u,
+            centre.1 + 0.25 * radius - 7.0 * 0.6 * u,
+            0.6 * u,
             0.0,
         );
         return;
@@ -822,12 +826,12 @@ mod tests {
             let (lw, lh) = logical(style);
             assert_eq!(
                 w,
-                ((lw * ZOOM + 12.0) * 1.0).ceil() as u32,
+                (lw * ZOOM * SCALE + 12.0).ceil() as u32,
                 "{style:?} width"
             );
             assert_eq!(
                 h,
-                ((lh * ZOOM + 12.0) * 1.0).ceil() as u32,
+                (lh * ZOOM * SCALE + 12.0).ceil() as u32,
                 "{style:?} height"
             );
             assert!(lit(&rgba) > 3000, "{style:?} drew only {}", lit(&rgba));

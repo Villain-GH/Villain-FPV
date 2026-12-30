@@ -485,7 +485,7 @@ pub struct Config {
     pub first_person: bool,
     pub first_person_driving_only: bool,
     pub phone_focus: bool,
-    pub honest_races: bool,
+    pub fair_races: bool,
     pub fov_lod_fix: bool,
     pub vehicle_entry_forward: bool,
     pub traffic_density: f32,
@@ -594,7 +594,7 @@ impl Default for Config {
             first_person: true,
             first_person_driving_only: false,
             phone_focus: true,
-            honest_races: true,
+            fair_races: true,
             fov_lod_fix: true,
             vehicle_entry_forward: true,
             traffic_density: 1.0,
@@ -1441,9 +1441,9 @@ impl Config {
                         cfg.phone_focus = b;
                     }
                 }
-                "honest_races" => {
+                "fair_races" => {
                     if let Some(b) = parse_bool(val) {
-                        cfg.honest_races = b;
+                        cfg.fair_races = b;
                     }
                 }
                 "fov_lod_fix" => {
@@ -1855,7 +1855,7 @@ impl Config {
                 cfg.first_person_driving_only.to_string(),
             ),
             ("phone_focus", cfg.phone_focus.to_string()),
-            ("honest_races", cfg.honest_races.to_string()),
+            ("fair_races", cfg.fair_races.to_string()),
             ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
             (
                 "vehicle_entry_forward",
@@ -2188,7 +2188,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         first_person: true,
         first_person_driving_only: false,
         phone_focus: true,
-        honest_races: true,
+        fair_races: true,
         fov_lod_fix: true,
         vehicle_entry_forward: true,
         traffic_density: 1.0,

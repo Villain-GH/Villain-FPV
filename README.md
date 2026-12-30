@@ -27,7 +27,7 @@
 </b></p>
 
 <p align="center">
-  <img src="docs/boost-gauge.gif" alt="Villain-FPV boost gauge: a round turbo gauge with an analog needle and a digital readout sweeping from vacuum at idle to full boost" width="257" align="middle">
+  <img src="docs/boost-gauge.gif" alt="Villain-FPV boost gauge: a round turbo gauge with an analog needle and a digital readout sweeping from vacuum at idle to full boost" width="257">
   <img src="docs/speedometers.gif" alt="Villain-FPV speedometer layouts: Classic (dial), Forza (forza), Need for Speed (nfs), Manual 6 (man6), Gear Badge (gear), and Custom Colors, with the rolling odometer" width="440">
 </p>
 

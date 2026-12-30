@@ -33,6 +33,7 @@ mod register_vehicle;
 mod settings_file;
 mod shop;
 mod speedometer;
+mod vehicle_layouts;
 mod view_key;
 mod wheel;
 #[cfg(any(windows, test))]

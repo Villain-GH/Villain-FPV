@@ -3,7 +3,7 @@
 //!   center gear ring, MAN/AUTO tag, big speed readout, and curved NOS + Fuel/Charge side arcs.
 //! - Compact `man6` layout: gear, mode, RPM, speed, segmented rev bar, NOS & Fuel/Charge bars.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,8 @@ struct Reading {
     boost: Option<f32>,
     /// The player is on a motorcycle.
     bike: bool,
+    /// The vehicle's model hash, `0` when not known.
+    model: u32,
 }
 
 const DEMO: Reading = Reading {
@@ -74,6 +76,7 @@ const DEMO: Reading = Reading {
     }),
     boost: Some(0.45),
     bike: false,
+    model: 0,
 };
 
 /// The odometer as the Manual 6 layout draws it.
@@ -360,13 +363,23 @@ fn rpm_scale(redline: u32) -> Scale {
     }
 }
 
-/// Set while the player is on a motorcycle, so the cycle key changes the layout that applies.
+/// Set while the player is on a motorcycle, and to the model of the vehicle, so the cycle key
+/// changes the layout that applies.
 static ON_BIKE: AtomicBool = AtomicBool::new(false);
+static ON_MODEL: AtomicU32 = AtomicU32::new(0);
 
-/// Cycles speedometer layout in-game (`dial -> forza -> nfs -> sport -> retro -> man6 -> gear ->
-/// off`) and persists the choice to `villain_fpv.ini`. On a motorcycle with a layout of its own
-/// (`speedometer_layout_bike`), it cycles that one.
+/// Cycles speedometer layout in-game (`dial -> forza -> nfs -> sport -> retro -> truck -> man6 ->
+/// gear -> off`) and persists the choice to `villain_fpv.ini`. It cycles the layout that applies
+/// to the vehicle: its own if it has one, else the motorcycle one on a motorcycle that has one,
+/// else the main one.
 pub fn cycle_layout() {
+    let model = ON_MODEL.load(Ordering::Relaxed);
+    if let Some(own) = crate::vehicle_layouts::get(model) {
+        let next = own.next_cycle();
+        crate::config::save_vehicle_layouts(crate::vehicle_layouts::set(model, Some(next)));
+        crate::log(&format!("speedometer: cycled layout -> {}", next.as_ini()));
+        return;
+    }
     let bike = ON_BIKE.load(Ordering::Relaxed);
     let cfg = crate::config::update_live(
         |c| match c.speedometer_layout_bike {
@@ -484,6 +497,7 @@ impl State {
                 }),
             }
         };
+        let seat = crate::drivecam::current_vehicle_seat();
         Some(Reading {
             speed,
             forward,
@@ -497,7 +511,8 @@ impl State {
             } else {
                 None
             },
-            bike: crate::hud_telemetry::on_motorbike(base),
+            bike: seat.is_some_and(|(class, _)| class == crate::drivecam::VehicleClass::Motorbike),
+            model: seat.map_or(0, |(_, hash)| hash),
         })
     }
 }
@@ -561,11 +576,10 @@ pub fn draw(ov: &Overlay, base: usize) {
         return;
     };
     ON_BIKE.store(r.bike, Ordering::Relaxed);
-    let layout = if r.bike {
-        s.layout_bike.unwrap_or(s.layout)
-    } else {
-        s.layout
-    };
+    ON_MODEL.store(r.model, Ordering::Relaxed);
+    let layout = crate::vehicle_layouts::get(r.model)
+        .or(if r.bike { s.layout_bike } else { None })
+        .unwrap_or(s.layout);
     if layout == SpeedoLayout::Off {
         return;
     }

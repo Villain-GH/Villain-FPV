@@ -256,14 +256,6 @@ fn current_vehicle(base: usize) -> Option<(usize, u32, u32)> {
     Some((veh, veh_handle, vt))
 }
 
-/// The game's vehicle type for a motorcycle.
-const VEH_TYPE_BIKE: u32 = 7;
-
-/// Whether the player is seated on a motorcycle.
-pub fn on_motorbike(base: usize) -> bool {
-    current_vehicle(base).is_some_and(|(_, _, model_type)| model_type == VEH_TYPE_BIKE)
-}
-
 fn vehicle_kind(model_type: u32) -> VehicleKind {
     match model_type {
         1 | 5 | 6 => VehicleKind::Aircraft,

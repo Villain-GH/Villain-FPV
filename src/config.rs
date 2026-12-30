@@ -672,7 +672,9 @@ impl Config {
 
     /// `text` with only the settings that differ from the defaults.
     pub fn condense(text: &str, notes: bool) -> String {
-        settings_file::condense(text, notes, ini_key_val, Self::parse)
+        settings_file::condense(text, notes, ini_key_val, |t| {
+            (Self::parse(t), crate::vehicle_layouts::parse(t))
+        })
     }
 
     pub fn parse(text: &str) -> Self {
@@ -2035,7 +2037,7 @@ fn parse_pad_or_off(val: &str) -> Option<u32> {
     }
 }
 
-fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn ini_key_val(raw: &str) -> Option<(&str, &str)> {
     let s = raw.trim_start_matches('\u{feff}').trim();
     if s.is_empty() || s.starts_with('#') || s.starts_with(';') || s.starts_with('[') {
         return None;
@@ -2318,6 +2320,21 @@ pub fn update_live(mutator: impl FnOnce(&mut Config), persist: bool) -> Config {
     cfg
 }
 
+/// Saves the edit of a vehicle's own layout (see `vehicle_layouts`) to `villain_fpv.ini`.
+pub fn save_vehicle_layouts(edit: impl FnOnce(&str) -> String) {
+    let path = SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .path
+        .clone();
+    if let Some(p) = path
+        && let Some(saved) = settings_file::update(&p, Part::Main, edit)
+    {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        g.file_text = Some(saved.text);
+    }
+}
+
 pub fn save_now() {
     let (cfg, path) = {
         let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2440,6 +2457,7 @@ impl IniWatcher {
         }
         self.unsettled = None;
         let parsed = Config::parse(&text);
+        crate::vehicle_layouts::load(&text);
         let changed = force || parsed != self.current;
         self.current = parsed;
         self.stamp = Some(stamp);
@@ -2646,6 +2664,63 @@ mod tests {
         assert_eq!(key::name(key::LBRACKET), "[");
         assert_eq!(key::name(key::F6), "F6");
         assert_eq!(key::name(0), "off");
+    }
+
+    #[test]
+    fn every_layout_name_parses_back_and_the_cycle_visits_them_all() {
+        for layout in SpeedoLayout::ALL {
+            assert_eq!(SpeedoLayout::parse(layout.as_ini()), Some(layout));
+        }
+        let mut seen = vec![SpeedoLayout::Dial];
+        let mut at = SpeedoLayout::Dial.next_cycle();
+        while at != SpeedoLayout::Dial {
+            seen.push(at);
+            at = at.next_cycle();
+        }
+        assert_eq!(seen, SpeedoLayout::ALL);
+        assert_eq!(SpeedoLayout::Dial.prev_cycle(), SpeedoLayout::Off);
+        assert_eq!(SpeedoLayout::parse("bus"), Some(SpeedoLayout::Truck));
+        assert_eq!(SpeedoLayout::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn the_optional_layout_cycle_goes_through_none() {
+        let mut at = None;
+        let mut visited = 0;
+        loop {
+            at = SpeedoLayout::cycle_optional(at, true);
+            visited += 1;
+            if at.is_none() {
+                break;
+            }
+        }
+        assert_eq!(visited, SpeedoLayout::ALL.len() + 1);
+        assert_eq!(
+            SpeedoLayout::cycle_optional(None, false),
+            Some(SpeedoLayout::Off)
+        );
+        assert_eq!(
+            SpeedoLayout::cycle_optional(Some(SpeedoLayout::Dial), false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_motorcycle_layout_saves_and_loads() {
+        let cfg = Config {
+            speedometer_layout_bike: Some(SpeedoLayout::Sport),
+            ..Config::default()
+        };
+        let saved = Config::update_ini_text(Config::default_ini(), &cfg);
+        assert!(saved.contains("speedometer_layout_bike = sport"));
+        assert_eq!(
+            Config::parse(&saved).speedometer_layout_bike,
+            Some(SpeedoLayout::Sport)
+        );
+        assert_eq!(
+            Config::parse("bike_layout = same\n").speedometer_layout_bike,
+            None
+        );
     }
 
     #[test]

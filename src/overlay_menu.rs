@@ -487,18 +487,20 @@ enum Tab {
     Shifting = 3,
     Wheel = 4,
     Hud = 5,
-    Gps = 6,
-    Colors = 7,
-    Controls = 8,
+    Styles = 6,
+    Gps = 7,
+    Colors = 8,
+    Controls = 9,
 }
 
-const TABS: [Tab; 9] = [
+const TABS: [Tab; 10] = [
     Tab::CamFov,
     Tab::Seats,
     Tab::Mirrors,
     Tab::Shifting,
     Tab::Wheel,
     Tab::Hud,
+    Tab::Styles,
     Tab::Gps,
     Tab::Colors,
     Tab::Controls,
@@ -513,6 +515,7 @@ impl Tab {
             Self::Shifting => "SHIFTING",
             Self::Wheel => "WHEEL",
             Self::Hud => "HUD",
+            Self::Styles => "STYLES",
             Self::Gps => "GPS",
             Self::Colors => "COLORS",
             Self::Controls => "CONTROLS",
@@ -748,6 +751,8 @@ enum ItemId {
     // HUD
     SpeedoLayout,
     SpeedoLayoutBike,
+    SpeedoLayoutVehicle,
+    ResetVehicleLayouts,
     SpeedoUnits,
     SpeedoBoatKnots,
     SpeedoLamps,
@@ -944,7 +949,6 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
         Tab::Hud => vec![
             Header("SPEEDOMETER"),
             Item(SpeedoLayout),
-            Item(SpeedoLayoutBike),
             Item(SpeedoUnits),
             Item(SpeedoBoatKnots),
             Item(SpeedoLamps),
@@ -964,6 +968,15 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(HdrPaperWhite),
             Header("RESET"),
             Item(ResetHud),
+        ],
+        Tab::Styles => vec![
+            Header("DEFAULT STYLE"),
+            Item(SpeedoLayout),
+            Header("MOTORCYCLES"),
+            Item(SpeedoLayoutBike),
+            Header("THIS VEHICLE"),
+            Item(SpeedoLayoutVehicle),
+            Item(ResetVehicleLayouts),
         ],
         Tab::Gps => vec![
             Header("NAVIGATION DISPLAY"),
@@ -3322,6 +3335,20 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoLayoutVehicle => {
+            if let Some((_, hash)) = crate::drivecam::current_vehicle_seat()
+                && hash != 0
+            {
+                let next = config::SpeedoLayout::cycle_optional(
+                    crate::vehicle_layouts::get(hash),
+                    step_dir >= 0,
+                );
+                config::save_vehicle_layouts(crate::vehicle_layouts::set(hash, next));
+            }
+        }
+        ResetVehicleLayouts => {
+            config::save_vehicle_layouts(crate::vehicle_layouts::clear());
+        }
         SpeedoLayoutBike => {
             config::update_live(
                 |c| {
@@ -4723,6 +4750,25 @@ fn build_rows(
                 "Layout",
                 format!("< {} >", cfg.speedometer_layout.display_name()),
                 ValueTone::Normal,
+                false,
+            ),
+            SpeedoLayoutVehicle => RowRender::item(
+                "This Vehicle",
+                match crate::drivecam::current_vehicle_seat() {
+                    Some((_, hash)) if hash != 0 => format!(
+                        "< {} >",
+                        crate::vehicle_layouts::get(hash)
+                            .map_or("Default", config::SpeedoLayout::display_name)
+                    ),
+                    _ => "Get In A Vehicle".to_owned(),
+                },
+                ValueTone::Normal,
+                false,
+            ),
+            ResetVehicleLayouts => RowRender::item(
+                format!("Reset Vehicle Styles ({})", crate::vehicle_layouts::count()),
+                "[Click / Enter]",
+                ValueTone::Action,
                 false,
             ),
             SpeedoLayoutBike => RowRender::item(
@@ -6171,6 +6217,10 @@ fn item_description(id: ItemId) -> &'static str {
         SpeedoLayout => {
             "Cycles speedometer style: Dial, Forza, NFS, Sport TFT, Retro Clocks, Man6, Gear, or Off."
         }
+        SpeedoLayoutVehicle => {
+            "Gives the vehicle you are in its own style, remembered by model. Default uses the motorcycle or main style."
+        }
+        ResetVehicleLayouts => "Clears every vehicle's own style.",
         SpeedoLayoutBike => {
             "The style used on motorcycles. Same As Cars keeps the one above; Sport TFT and Retro Clocks are made for bikes."
         }

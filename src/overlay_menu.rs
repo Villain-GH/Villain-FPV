@@ -665,6 +665,8 @@ enum ItemId {
     FillFuel,
     HazardLights,
     AllWindows,
+    RegisterVehicle,
+    RemoveTrackers,
     AdjustVehicleCamera,
     CameraPositionSource,
     SeatClassSelect,
@@ -815,6 +817,8 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(FillFuel),
             Item(HazardLights),
             Item(AllWindows),
+            Item(RegisterVehicle),
+            Item(RemoveTrackers),
             Header("SEAT & CAMERA POSITION"),
             Item(AdjustVehicleCamera),
             Item(CameraPositionSource),
@@ -2677,6 +2681,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
         FillFuel if confirm => crate::fuel::request_fill(),
         HazardLights if confirm || dir != 0 => crate::mirrors::request_hazards(),
         AllWindows if confirm || dir != 0 => crate::mirrors::request_windows(),
+        RegisterVehicle if confirm => crate::register_vehicle::queue_register(),
+        RemoveTrackers if confirm => crate::register_vehicle::queue_remove_trackers(),
         AdjustVehicleCamera if confirm => {
             if let Some((cls, hash)) = drivecam::current_vehicle_seat()
                 && hash != 0
@@ -4010,6 +4016,28 @@ fn build_rows(
                 RowRender {
                     highlight: state == Some(true),
                     ..RowRender::item("Hazard Lights", val, tone, state.is_none())
+                }
+            }
+            RegisterVehicle => {
+                let (val, tone) = if cur_seat.is_some() {
+                    ("[Click / Enter]", ValueTone::Action)
+                } else {
+                    ("(Enter Vehicle)", ValueTone::Muted)
+                };
+                RowRender {
+                    highlight: cur_seat.is_some(),
+                    ..RowRender::item("Register Vehicle", val, tone, cur_seat.is_none())
+                }
+            }
+            RemoveTrackers => {
+                let (val, tone) = if cur_seat.is_some() {
+                    ("[Click / Enter]", ValueTone::Action)
+                } else {
+                    ("(Enter Vehicle)", ValueTone::Muted)
+                };
+                RowRender {
+                    highlight: cur_seat.is_some(),
+                    ..RowRender::item("Remove All Trackers", val, tone, cur_seat.is_none())
                 }
             }
             AllWindows => {
@@ -5973,6 +6001,12 @@ fn item_description(id: ItemId) -> &'static str {
         FillFuel => "Refills fuel tank or recharges battery to 100%.",
         HazardLights => "Toggles hazard blinkers on the current vehicle.",
         AllWindows => "Rolls every window down or back up on the current vehicle.",
+        RemoveTrackers => {
+            "Strips every anti-theft tracker from the current vehicle (no claim, no garage save)."
+        }
+        RegisterVehicle => {
+            "Claims the current vehicle (tracker off, map blip) and saves it to a free garage space."
+        }
         AdjustVehicleCamera => {
             "Live 1P seat camera adjust for this model (L-Stick/WASD + LT/RT or Q/E)."
         }
@@ -6544,16 +6578,18 @@ mod tests {
             assert!(rows[3].label.starts_with("Fill Fuel"));
             assert!(rows[4].label.starts_with("Hazard Lights"));
             assert!(rows[5].label.starts_with("All Windows"));
-            assert!(rows[6].is_header && rows[6].label == "SEAT & CAMERA POSITION");
+            assert!(rows[6].label.starts_with("Register Vehicle"));
+            assert!(rows[7].label.starts_with("Remove All Trackers"));
+            assert!(rows[8].is_header && rows[8].label == "SEAT & CAMERA POSITION");
             let expected_class = if seat.is_some() { "Bike" } else { "Car" };
-            assert!(rows[9].value.contains(expected_class));
-            assert!(rows[10].label.starts_with(expected_class));
-            assert!(rows[11].label.starts_with(expected_class));
-            assert!(rows[13].is_header && rows[13].label == "WORLD & TRAFFIC");
-            assert!(rows[14].label.starts_with("Traffic Density"));
-            assert!(rows[15].label.starts_with("Parked Vehicle Density"));
-            assert!(rows[16].label.starts_with("Fair Races"));
-            assert!(max_scroll_for(&entries, MAX_LIST_H_U) <= 3);
+            assert!(rows[11].value.contains(expected_class));
+            assert!(rows[12].label.starts_with(expected_class));
+            assert!(rows[13].label.starts_with(expected_class));
+            assert!(rows[15].is_header && rows[15].label == "WORLD & TRAFFIC");
+            assert!(rows[16].label.starts_with("Traffic Density"));
+            assert!(rows[17].label.starts_with("Parked Vehicle Density"));
+            assert!(rows[18].label.starts_with("Fair Races"));
+            assert!(max_scroll_for(&entries, MAX_LIST_H_U) <= 5);
         }
     }
 

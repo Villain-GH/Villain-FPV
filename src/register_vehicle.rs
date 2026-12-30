@@ -265,6 +265,7 @@ enum SlotKind {
 enum PendingAction {
     None,
     RegisterAuto,
+    RemoveTrackers,
     BypassToPool,
 }
 
@@ -353,6 +354,18 @@ pub fn queue_register() {
             return;
         }
         st.pending = PendingAction::RegisterAuto;
+    }
+    PENDING_WORK.store(true, Ordering::Release);
+    crate::gps::wake_script_tick();
+}
+
+/// Queues stripping every anti-theft tracker from the current vehicle (menu button).
+pub fn queue_remove_trackers() {
+    if let Ok(mut st) = STATE.lock() {
+        if st.dialog.is_some() {
+            return;
+        }
+        st.pending = PendingAction::RemoveTrackers;
     }
     PENDING_WORK.store(true, Ordering::Release);
     crate::gps::wake_script_tick();
@@ -684,6 +697,10 @@ fn find_vehicle_slots(
     let mut garage_target: Option<SlotTarget> = None;
     let mut pool_target: Option<SlotTarget> = None;
     let mut personal_target: Option<SlotTarget> = None;
+    crate::log(&format!(
+        "register_vehicle: slot query item={veh_item:#x} found={found} count={}",
+        slots.count
+    ));
 
     if found && !slots.data.is_null() {
         let count = (slots.count as usize).min(256);
@@ -701,7 +718,14 @@ fn find_vehicle_slots(
             }
             let owner_guid = [g0, g1];
             let owner = unsafe { find_key(lucia.storage, &owner_guid) };
-            match classify_container_node(owner) {
+            let kind = classify_container_node(owner);
+            if k < 8 {
+                crate::log(&format!(
+                    "register_vehicle: slot {k}: id={slot_id:#x} fits={fits} owner_node={} kind={kind:?}",
+                    if owner >= 0x10000 { "found" } else { "missing" }
+                ));
+            }
+            match kind {
                 SlotKind::Garage { property_hash } if garage_target.is_none() => {
                     garage_target = Some(SlotTarget {
                         slot_bytes: entry,
@@ -915,20 +939,23 @@ fn commit_vehicle_to_slot(
 
 // ---- Live Claim + Anti-Theft + Teal Map Blip -------------------------------
 
-fn claim_and_blip_vehicle(base: usize, veh: [u64; 2]) {
-    // 1. Strip all 5 anti-theft trackers + the "tracker" slot.
+/// Strips all 5 anti-theft tracker items and the `tracker` slot from a vehicle.
+fn strip_trackers(base: usize, veh: [u64; 2]) {
     for item in TRACKER_ITEMS {
         let mut c = NativeCall::new();
         c.push_entity(veh);
         c.push_u32(item);
         let _ = c.run(base, N_REMOVE_MOD);
     }
-    {
-        let mut c = NativeCall::new();
-        c.push_entity(veh);
-        c.push_u32(TRACKER_SLOT);
-        let _ = c.run(base, N_REMOVE_MOD);
-    }
+    let mut c = NativeCall::new();
+    c.push_entity(veh);
+    c.push_u32(TRACKER_SLOT);
+    let _ = c.run(base, N_REMOVE_MOD);
+}
+
+fn claim_and_blip_vehicle(base: usize, veh: [u64; 2]) {
+    // 1. Strip all 5 anti-theft trackers + the "tracker" slot.
+    strip_trackers(base, veh);
 
     // 2. Disarm alarm & stop horn.
     {
@@ -1051,6 +1078,23 @@ pub fn tick_script_thread() {
 
     match action {
         PendingAction::None => {}
+        PendingAction::RemoveTrackers => {
+            let Some(veh) = current_player_vehicle(base) else {
+                show_toast(
+                    "REMOVE TRACKERS",
+                    "Enter a vehicle first.",
+                    [0.95, 0.72, 0.25, 0.95],
+                );
+                return;
+            };
+            strip_trackers(base, veh);
+            crate::log("register_vehicle: trackers stripped from the current vehicle");
+            show_toast(
+                "TRACKERS REMOVED",
+                "All anti-theft trackers stripped from this vehicle.",
+                [0.25, 0.85, 0.78, 0.95],
+            );
+        }
         PendingAction::RegisterAuto => {
             let Some(veh) = current_player_vehicle(base) else {
                 show_toast(

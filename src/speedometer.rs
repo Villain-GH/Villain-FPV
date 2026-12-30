@@ -792,7 +792,7 @@ fn draw_assist_strip(
     let pill_h = 22.0 * s;
     let gap = 6.0 * s;
     let pad_x = 8.0 * s;
-    let font = 12.5 * ts;
+    let font = 0.95 * ts;
     let mut widths = Vec::with_capacity(badges.len());
     let mut total_w = 0.0f32;
     for (i, (txt, _)) in badges.iter().enumerate() {
@@ -882,8 +882,8 @@ fn draw_gps_strip(
 
     let s = ui_scale.clamp(0.5, 2.5);
     let ts = crate::overlay_menu::text_unit_scale(ov, s);
-    let font_big = 15.0 * ts;
-    let font_small = 12.0 * ts;
+    let font_big = 1.15 * ts;
+    let font_small = 0.92 * ts;
     let mut pw = 0.0f32;
     let mut ph = 0.0f32;
     unsafe { (ov.measure)(ov.ctx, Utf8::new(&primary), font_big, &mut pw, &mut ph) };

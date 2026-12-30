@@ -43,17 +43,30 @@ pub fn start(base: usize) -> Result<(), String> {
         return Ok(());
     }
     let copies = COPIES.map(|at| base + at);
-    let watch = move || loop {
-        if ENABLED.load(Ordering::Relaxed) {
-            for at in copies {
-                if let Some(cur) = crate::read_mem::<f32>(at)
-                    && let Some(far) = made(cur)
-                {
-                    crate::write_mem(at, far);
+    let watch = move || {
+        // Each distinct original distance (0.01 m steps) is logged once, so a held card's or
+        // other prop's real focus distance can be read from the log; capped to keep it short.
+        let mut seen: Vec<i32> = Vec::with_capacity(32);
+        loop {
+            if ENABLED.load(Ordering::Relaxed) {
+                for at in copies {
+                    if let Some(cur) = crate::read_mem::<f32>(at)
+                        && let Some(far) = made(cur)
+                    {
+                        let bucket = (cur * 100.0).round() as i32;
+                        if seen.len() < 32 && !seen.contains(&bucket) {
+                            seen.push(bucket);
+                            crate::log(&format!(
+                                "phone_focus: pushed {cur:.4} m to {far} m (copy +{:#x})",
+                                at - base
+                            ));
+                        }
+                        crate::write_mem(at, far);
+                    }
                 }
             }
+            std::thread::sleep(Duration::from_millis(1));
         }
-        std::thread::sleep(Duration::from_millis(1));
     };
     std::thread::Builder::new()
         .name("villain-fpv-phone-focus".into())

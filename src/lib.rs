@@ -20,6 +20,7 @@ mod fov;
 mod fuel;
 mod gps;
 mod gps_arrows;
+mod honest_races;
 mod hud_telemetry;
 mod manual_gearbox;
 mod mileage;
@@ -352,6 +353,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     gps::apply_config(cfg);
     gps_arrows::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
+    honest_races::set_enabled(cfg.honest_races);
     fov::apply_config(cfg);
     wheel::apply_config(cfg);
     #[cfg(windows)]
@@ -589,6 +591,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let mm = minimap::install(base, install);
     let gps_ok = gps::install(base, install);
     let pf = phone_focus::start(base).is_ok();
+    honest_races::install(base, install);
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
     let (wh_steer, wh_anim) = wheel::install(base, install);

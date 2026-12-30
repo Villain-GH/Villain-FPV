@@ -673,6 +673,7 @@ enum ItemId {
     ResetAllSeats,
     TrafficDensity,
     ParkedDensity,
+    HonestRaces,
     // MIRRORS
     AimMirrorLeft,
     AimMirrorRight,
@@ -824,6 +825,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Header("WORLD & TRAFFIC"),
             Item(TrafficDensity),
             Item(ParkedDensity),
+            Item(HonestRaces),
         ],
         Tab::Mirrors => vec![
             Header("MIRROR AIM"),
@@ -2526,6 +2528,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(|c| c.phone_focus = !c.phone_focus, false);
             cfg_dirty = true;
         }
+        HonestRaces => {
+            config::update_live(|c| c.honest_races = !c.honest_races, false);
+            cfg_dirty = true;
+        }
         FovLodFix => {
             config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
             cfg_dirty = true;
@@ -3872,6 +3878,7 @@ fn build_rows(
                 false,
             ),
             PhoneFocus => RowRender::toggle("Phone Focus Fix", cfg.phone_focus, false),
+            HonestRaces => RowRender::toggle("Honest Races", cfg.honest_races, false),
             BaseExposure => RowRender::slider(
                 "Base Exposure (EV)",
                 format!("{:+.1} EV", cfg.fp_vehicle_exposure_ev),
@@ -5978,6 +5985,9 @@ fn item_description(id: ItemId) -> &'static str {
         ResetAllSeats => "Resets all five vehicle-class default seat offsets back to stock.",
         TrafficDensity => "Live multiplier for moving traffic vehicles (1.0x = stock).",
         ParkedDensity => "Live multiplier for parked vehicles (1.0x = stock).",
+        HonestRaces => {
+            "Removes the race catch-up: opponents behind get no boost, leaders are not held back."
+        }
         // MIRRORS
         AimMirrorLeft | AimMirrorRight | AimMirrorRear => {
             "Enter / A / Click to live-aim mirror (L-Stick/WASD aim, R-Stick/Mouse look)."
@@ -6542,7 +6552,8 @@ mod tests {
             assert!(rows[13].is_header && rows[13].label == "WORLD & TRAFFIC");
             assert!(rows[14].label.starts_with("Traffic Density"));
             assert!(rows[15].label.starts_with("Parked Vehicle Density"));
-            assert!(max_scroll_for(&entries, MAX_LIST_H_U) <= 2);
+            assert!(rows[16].label.starts_with("Honest Races"));
+            assert!(max_scroll_for(&entries, MAX_LIST_H_U) <= 3);
         }
     }
 

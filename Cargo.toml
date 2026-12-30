@@ -1,6 +1,6 @@
 [package]
 name = "villain-fpv"
-version = "1.5.2"
+version = "1.5.3-beta.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Villain-FPV: First-person, adjustable vehicle mirrors & flip-down sunvisors, 5-layout Speedometer + live overlay/color selector, Gated Manual Shifting with Launch Control, Exhaust Pops, Jake Brake, Cruise Control, Turn Signals & Soft Throttle, Cross-Platform Wheel/Pedals/H-Shifter + FFB, fp-drivecam v0.6.3 + per-vehicle seats, exposure ramp, and 4-camera Gameplay FOV for Windows (.dll) and Linux (.so)"

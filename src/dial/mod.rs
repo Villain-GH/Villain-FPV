@@ -82,6 +82,12 @@ pub struct Colors {
     pub gear: Option<[u8; 3]>,
     pub nos: Option<[u8; 3]>,
     pub fuel: Option<[u8; 3]>,
+    /// The face and background of the motorcycle and truck panels.
+    pub panel: Option<[u8; 3]>,
+    /// The bezels and borders of the motorcycle and truck panels.
+    pub trim: Option<[u8; 3]>,
+    /// The scale numbers, the unit and the `AUTO` tag, on every style.
+    pub text: Option<[u8; 3]>,
 }
 
 pub(super) fn rgb_or(custom: Option<[u8; 3]>, fallback: Rgb) -> Rgb {
@@ -876,6 +882,7 @@ fn bar_lit(
 
 /// Original classic round dial face.
 fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
+    let text_col = rgb_or(dial.colors.text, LABEL);
     let radius = RADIUS * unit;
     let ring = radius * 0.97;
     let top = f32::from(dial.scale.top.max(1));
@@ -949,7 +956,7 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
                 centre.1 + angle.sin() * radius * 0.72,
             );
             c.text(
-                &[(&(n / dial.scale.per.max(1)).to_string(), LABEL)],
+                &[(&(n / dial.scale.per.max(1)).to_string(), text_col)],
                 at.0,
                 at.1 - 7.0 * label,
                 label,
@@ -989,7 +996,7 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
         let (text, colour) = if manual {
             ("MAN", MANUAL)
         } else {
-            ("AUTO", LABEL)
+            ("AUTO", text_col)
         };
         c.text(
             &[(text, colour)],
@@ -1000,7 +1007,7 @@ fn face_classic(c: &mut Canvas, centre: (f32, f32), unit: f32, dial: &Dial, laye
         );
     }
     c.text(
-        &[(dial.unit, LABEL)],
+        &[(dial.unit, text_col)],
         centre.0 + radius * 0.46,
         centre.1 - 3.5 * unit,
         0.5 * unit,
@@ -1265,6 +1272,7 @@ mod tests {
                         gear: Some([0x39, 0xFF, 0x88]),
                         nos: Some([0x00, 0xE5, 0xFF]),
                         fuel: Some([0x7A, 0xFF, 0x5C]),
+                        ..Colors::default()
                     },
                 },
             ),

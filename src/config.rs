@@ -833,6 +833,21 @@ impl Config {
                         cfg.dial_colors.fuel = c;
                     }
                 }
+                "dial_color_panel" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.panel = c;
+                    }
+                }
+                "dial_color_trim" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.trim = c;
+                    }
+                }
+                "dial_color_text" => {
+                    if let Some(c) = parse_hex_color(val) {
+                        cfg.dial_colors.text = c;
+                    }
+                }
                 "speedometer_scale" => {
                     if let Ok(n) = val.parse::<f32>()
                         && n.is_finite()
@@ -1698,6 +1713,9 @@ impl Config {
             ("dial_color_gear", fmt_color(cfg.dial_colors.gear)),
             ("dial_color_nos", fmt_color(cfg.dial_colors.nos)),
             ("dial_color_fuel", fmt_color(cfg.dial_colors.fuel)),
+            ("dial_color_panel", fmt_color(cfg.dial_colors.panel)),
+            ("dial_color_trim", fmt_color(cfg.dial_colors.trim)),
+            ("dial_color_text", fmt_color(cfg.dial_colors.text)),
             ("menu_key", key::name(cfg.menu_key)),
             ("menu_button", button_name(cfg.menu_button).to_owned()),
             ("repair_key", key::name(cfg.repair_key)),
@@ -2166,6 +2184,9 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
             gear: None,
             nos: None,
             fuel: None,
+            panel: None,
+            trim: None,
+            text: None,
         },
         manual_enabled: true,
         manual_start_on: false,
@@ -2703,6 +2724,19 @@ mod tests {
             SpeedoLayout::cycle_optional(Some(SpeedoLayout::Dial), false),
             None
         );
+    }
+
+    #[test]
+    fn the_panel_trim_and_text_colours_save_and_load() {
+        let mut cfg = Config::default();
+        cfg.dial_colors.panel = Some([0x01, 0x02, 0x03]);
+        cfg.dial_colors.trim = Some([0x0A, 0x0B, 0x0C]);
+        cfg.dial_colors.text = Some([0xF0, 0xE0, 0xD0]);
+        let saved = Config::update_ini_text(Config::default_ini(), &cfg);
+        assert!(saved.contains("dial_color_panel = #010203"));
+        assert!(saved.contains("dial_color_trim = #0A0B0C"));
+        assert!(saved.contains("dial_color_text = #F0E0D0"));
+        assert_eq!(Config::parse(&saved).dial_colors, cfg.dial_colors);
     }
 
     #[test]

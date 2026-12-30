@@ -26,6 +26,7 @@ pub(super) fn face(
     marks: &mut Marks,
 ) {
     let radius = RADIUS * unit;
+    let text_col = rgb_or(dial.colors.text, LABEL);
     let band_r = radius * 0.85;
     let band_half = 6.8 * unit;
     let top = f32::from(dial.scale.top.max(1));
@@ -97,7 +98,7 @@ pub(super) fn face(
                 centre.0 + angle.cos() * radius * 0.60,
                 centre.1 + angle.sin() * radius * 0.60,
             );
-            let col = if f >= red { red_col } else { LABEL };
+            let col = if f >= red { red_col } else { text_col };
             c.text(
                 &[(&(n / dial.scale.per.max(1)).to_string(), col)],
                 at.0,
@@ -112,7 +113,7 @@ pub(super) fn face(
             let (text, col) = if manual {
                 ("MAN", MANUAL)
             } else {
-                ("AUTO", LABEL)
+                ("AUTO", text_col)
             };
             c.text(
                 &[(text, col)],

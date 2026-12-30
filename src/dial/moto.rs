@@ -54,6 +54,56 @@ pub(super) fn face(
     }
 }
 
+// ---- Colours ----
+
+/// A colour of the player's choosing, else the panel's own.
+fn panel_colour(dial: &Dial, default: Rgb) -> Rgb {
+    rgb_or(dial.colors.panel, default)
+}
+
+fn text_colour(dial: &Dial, default: Rgb) -> Rgb {
+    rgb_or(dial.colors.text, default)
+}
+
+/// The big readout: the colour picked for the needle.
+fn readout_colour(dial: &Dial) -> Rgb {
+    rgb_or(dial.colors.needle, WHITE)
+}
+
+/// A clock's face: the panel colour a shade darker when it is the player's.
+fn face_colour(dial: &Dial) -> Rgb {
+    match dial.colors.panel {
+        Some(_) => mix(panel_colour(dial, CLOCK_FACE), [0.0; 3], 0.35),
+        None => CLOCK_FACE,
+    }
+}
+
+/// The light and the dark end of a bezel: steel, or the trim colour.
+fn bezel(dial: &Dial) -> (Rgb, Rgb) {
+    match dial.colors.trim {
+        Some(_) => {
+            let trim = rgb_or(dial.colors.trim, CHROME_HI);
+            (mix(trim, WHITE, 0.35), mix(trim, [0.0; 3], 0.70))
+        }
+        None => (CHROME_HI, CHROME_LO),
+    }
+}
+
+/// A tick's colour at fraction `f` of a scale whose `band` is red: the redline colour in the band,
+/// the mid colour just before it, the low colour elsewhere.
+fn tick_colour(dial: &Dial, band: Option<(u16, u16)>, f: f32) -> Rgb {
+    let low = rgb_or(dial.colors.low, CREAM);
+    let Some((from, to)) = band else { return low };
+    let (from, to) = (f32::from(from) / 1000.0, f32::from(to) / 1000.0);
+    if (from..=to).contains(&f) {
+        rgb_or(dial.colors.redline, TACH_RED)
+    } else if from > 0.2 && f >= from * 0.82 && f < from {
+        rgb_or(dial.colors.mid, low)
+    } else {
+        low
+    }
+}
+
 // ---- Sport ----
 
 const PANEL: Rgb = [0.030, 0.038, 0.052];
@@ -103,12 +153,14 @@ fn segment((ox, oy): (f32, f32), unit: f32, i: usize) -> ((f32, f32), (f32, f32)
 
 fn sport(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let at = |x: f32, y: f32| (o.0 + x * unit, o.1 + y * unit);
+    let panel = panel_colour(dial, PANEL);
+    let text = text_colour(dial, LABEL);
     if layer == Layer::Back {
         c.rrect(
             at(0.0, 0.0),
             at(SPORT_W, SPORT_H),
             10.0 * unit,
-            PANEL,
+            panel,
             0.94,
             None,
         );
@@ -118,7 +170,7 @@ fn sport(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
                 from,
                 to,
                 1.2 * unit,
-                mix(zone(dial, along(i)), PANEL, 0.80),
+                mix(zone(dial, along(i)), panel, 0.80),
                 0.9,
                 None,
             );
@@ -131,7 +183,7 @@ fn sport(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             let value = n * step / u32::from(dial.scale.per.max(1));
             let x = BAR_LEFT + (BAR_RIGHT - BAR_LEFT - SEGMENT_GAP) * n as f32 / steps as f32;
             c.text(
-                &[(&value.to_string(), LABEL)],
+                &[(&value.to_string(), text)],
                 at(x, 0.0).0,
                 at(0.0, 47.0).1 - 7.0 * label,
                 label,
@@ -139,7 +191,7 @@ fn sport(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             );
         }
         c.text(
-            &[(dial.unit, LABEL)],
+            &[(dial.unit, text)],
             at(240.0, 0.0).0,
             at(0.0, 70.0).1 - 7.0 * 0.55 * unit,
             0.55 * unit,
@@ -178,7 +230,11 @@ fn sport_front(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial) {
         at(0.6, 0.6),
         at(SPORT_W - 0.6, SPORT_H - 0.6),
         9.5 * unit,
-        zone(dial, if hit { 1.0 } else { 0.0 }),
+        if hit {
+            zone(dial, 1.0)
+        } else {
+            rgb_or(dial.colors.trim, zone(dial, 0.0))
+        },
         if hit { 0.95 } else { 0.40 },
         Some(1.4 * unit),
     );
@@ -197,7 +253,14 @@ fn sport_front(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial) {
     }
 
     let (g0, g1) = (at(14.0, 58.0), at(72.0, 100.0));
-    c.rrect(g0, g1, 7.0 * unit, mix(gear_col, PANEL, 0.84), 1.0, None);
+    c.rrect(
+        g0,
+        g1,
+        7.0 * unit,
+        mix(gear_col, panel_colour(dial, PANEL), 0.84),
+        1.0,
+        None,
+    );
     c.rrect(g0, g1, 7.0 * unit, gear_col, 0.95, Some(1.6 * unit));
     let size = 2.2 * unit;
     c.text(
@@ -217,7 +280,7 @@ fn sport_front(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial) {
         .count();
     let (zeros, rest) = digits.split_at(zeros);
     c.text(
-        &[(zeros, ZEROS), (rest, WHITE)],
+        &[(zeros, ZEROS), (rest, readout_colour(dial))],
         at(150.0, 0.0).0,
         at(0.0, 80.0).1 - 7.0 * size,
         size,
@@ -227,7 +290,7 @@ fn sport_front(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial) {
         let (text, colour) = if manual {
             ("MAN", MANUAL)
         } else {
-            ("AUTO", LABEL)
+            ("AUTO", text_colour(dial, LABEL))
         };
         c.text(
             &[(text, colour)],
@@ -265,6 +328,8 @@ struct Clock<'a> {
     /// What stands at each major tick in place of its number.
     labels: Option<&'a [&'a str]>,
     caption: &'a str,
+    /// The needle's colour, where the player has picked one.
+    needle_colour: Option<[u8; 3]>,
 }
 
 fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
@@ -284,6 +349,7 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         band: None,
         labels: None,
         caption: dial.unit,
+        needle_colour: dial.colors.needle,
     };
     let tach = Clock {
         scale: dial.scale,
@@ -296,6 +362,7 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         } else {
             "RPM"
         },
+        needle_colour: dial.colors.needle,
     };
     let (left, right) = (at(CLOCK_X[0], CLOCK_Y), at(CLOCK_X[1], CLOCK_Y));
     clock(c, left, radius, &speed, dial, layer);
@@ -319,7 +386,7 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         let (text, colour) = if manual {
             ("MAN", MANUAL)
         } else {
-            ("AUTO", LABEL)
+            ("AUTO", text_colour(dial, LABEL))
         };
         c.text(
             &[(text, colour)],
@@ -348,7 +415,7 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         g0,
         g1,
         0.08 * radius,
-        mix(gear_col, CLOCK_FACE, 0.84),
+        mix(gear_col, face_colour(dial), 0.84),
         1.0,
         None,
     );
@@ -366,6 +433,9 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
 fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &Dial, layer: Layer) {
     let u = radius / RADIUS;
     let live = if spec.live { 1.0 } else { 0.35 };
+    let (bezel_hi, bezel_lo) = bezel(dial);
+    let face = face_colour(dial);
+    let text = text_colour(dial, CREAM);
     let face_r = radius * 0.90;
     let top = f32::from(spec.scale.top.max(1));
     let step = f32::from(spec.scale.step.max(1));
@@ -375,14 +445,19 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
     if layer == Layer::Back {
         c.disc(centre, radius, |c, x, y, _, dy, r| {
             let shade = (dy / radius * 0.5 + 0.5).clamp(0.0, 1.0);
-            c.over(x, y, mix(CHROME_HI, CHROME_LO, shade), inside(r, radius));
+            c.over(x, y, mix(bezel_hi, bezel_lo, shade), inside(r, radius));
         });
         let ring = radius * 0.945;
+        let ring_col = if dial.colors.panel.is_some() {
+            mix(face, [0.0; 3], 0.4)
+        } else {
+            CLOCK_RING
+        };
         c.disc(centre, ring, |c, x, y, _, _, r| {
-            c.over(x, y, CLOCK_RING, inside(r, ring));
+            c.over(x, y, ring_col, inside(r, ring));
         });
         c.disc(centre, face_r, |c, x, y, _, _, r| {
-            c.over(x, y, CLOCK_FACE, inside(r, face_r));
+            c.over(x, y, face, inside(r, face_r));
         });
 
         if let Some((from, to)) = spec.band {
@@ -398,7 +473,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
                     if (from..=to).contains(&f) {
                         let cover = smooth(inner - 0.75, inner + 0.75, r)
                             * (1.0 - smooth(outer - 0.75, outer + 0.75, r));
-                        c.over(x, y, TACH_RED, cover * live);
+                        c.over(x, y, rgb_or(dial.colors.redline, TACH_RED), cover * live);
                     }
                 },
             );
@@ -406,6 +481,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
 
         let tick = |c: &mut Canvas, f: f32, major: bool| {
             let a = angle(f);
+            let tick = tick_colour(dial, spec.band, f);
             let (length, half) = if major {
                 (0.15 * radius, 0.024 * radius)
             } else {
@@ -421,7 +497,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
                 |c, x, y, along, across| {
                     let ends = smooth(from - 0.75, from + 0.75, along)
                         * (1.0 - smooth(to - 0.75, to + 0.75, along));
-                    c.over(x, y, CREAM, inside(across, half) * ends * live);
+                    c.over(x, y, tick, inside(across, half) * ends * live);
                 },
             );
         };
@@ -444,12 +520,12 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
         for n in (0..=steps).step_by(every) {
             let a = angle(n as f32 / steps as f32);
             let value = n * u32::from(spec.scale.step) / u32::from(spec.scale.per.max(1));
-            let text = match spec.labels {
+            let label_text = match spec.labels {
                 Some(labels) => labels.get(n as usize).copied().unwrap_or("").to_owned(),
                 None => value.to_string(),
             };
             c.text(
-                &[(&text, CREAM)],
+                &[(&label_text, text)],
                 centre.0 + a.cos() * face_r * 0.52,
                 centre.1 + a.sin() * face_r * 0.52 - 7.0 * label,
                 label,
@@ -457,7 +533,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
             );
         }
         c.text(
-            &[(spec.caption, mix(CREAM, CLOCK_FACE, 0.35))],
+            &[(spec.caption, mix(text, face, 0.35))],
             centre.0,
             centre.1 + 0.25 * radius - 7.0 * 0.5 * u,
             0.5 * u,
@@ -469,11 +545,11 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
     if !spec.live {
         let hub = radius * 0.10;
         c.disc(centre, hub, |c, x, y, _, _, r| {
-            c.over(x, y, mix(CHROME_HI, CHROME_LO, 0.6), inside(r, hub));
+            c.over(x, y, mix(bezel_hi, bezel_lo, 0.6), inside(r, hub));
         });
         return;
     }
-    let needle_col = rgb_or(dial.colors.needle, AMBER_NEEDLE);
+    let needle_col = rgb_or(spec.needle_colour, AMBER_NEEDLE);
     let a = angle(f32::from(spec.needle.min(1000)) / 1000.0);
     let (from, to) = (-radius * 0.18, face_r * 0.90);
     c.strip(
@@ -498,8 +574,8 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
     let hub = radius * 0.11;
     c.disc(centre, hub, |c, x, y, _, dy, r| {
         let shade = (dy / hub * 0.5 + 0.5).clamp(0.0, 1.0);
-        c.over(x, y, mix(CHROME_HI, CHROME_LO, shade), inside(r, hub));
-        c.over(x, y, CLOCK_FACE, inside(r, hub * 0.45));
+        c.over(x, y, mix(bezel_hi, bezel_lo, shade), inside(r, hub));
+        c.over(x, y, face, inside(r, hub * 0.45));
     });
 }
 
@@ -515,11 +591,12 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let at = |x: f32, y: f32| (o.0 + x * unit, o.1 + y * unit);
     let clock_at = |(x, y, r): (f32, f32, f32)| (at(x, y), r * unit);
     if layer == Layer::Back {
+        let (hi, lo) = bezel(dial);
         c.rrect(
             at(0.0, 0.0),
             at(TRUCK_W, TRUCK_H),
             10.0 * unit,
-            TRUCK_PANEL,
+            panel_colour(dial, TRUCK_PANEL),
             0.94,
             None,
         );
@@ -527,7 +604,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             at(0.6, 0.6),
             at(TRUCK_W - 0.6, TRUCK_H - 0.6),
             9.5 * unit,
-            mix(CHROME_HI, CHROME_LO, 0.45),
+            mix(hi, lo, 0.45),
             0.55,
             Some(1.2 * unit),
         );
@@ -546,6 +623,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         band: None,
         labels: None,
         caption: "",
+        needle_colour: dial.colors.needle,
     };
     let tach = Clock {
         scale: dial.scale,
@@ -558,6 +636,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         } else {
             "RPM"
         },
+        needle_colour: dial.colors.needle,
     };
     let tank = dial
         .gauges
@@ -579,6 +658,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         } else {
             "FUEL"
         },
+        needle_colour: dial.colors.fuel,
     };
     let (big, r_big) = clock_at(TRUCK_BIG);
     clock(c, big, r_big, &speed, dial, layer);
@@ -590,10 +670,25 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     // The digital speed's box, top right, with the nitrous level in it when there is one.
     let (d0, d1) = (at(216.0, 8.0), at(292.0, 52.0));
     if layer == Layer::Back {
-        c.rrect(d0, d1, 6.0 * unit, mix(LABEL, TRUCK_PANEL, 0.90), 1.0, None);
-        c.rrect(d0, d1, 6.0 * unit, LABEL, 0.45, Some(1.2 * unit));
+        let text = text_colour(dial, LABEL);
+        c.rrect(
+            d0,
+            d1,
+            6.0 * unit,
+            mix(text, panel_colour(dial, TRUCK_PANEL), 0.90),
+            1.0,
+            None,
+        );
+        c.rrect(
+            d0,
+            d1,
+            6.0 * unit,
+            rgb_or(dial.colors.trim, text),
+            0.45,
+            Some(1.2 * unit),
+        );
         c.text(
-            &[(dial.unit, LABEL)],
+            &[(dial.unit, text)],
             at(232.0, 0.0).0,
             at(0.0, 45.0).1 - 7.0 * 0.45 * unit,
             0.45 * unit,
@@ -621,7 +716,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let (zeros, rest) = digits.split_at(zeros);
     let size = 1.55 * unit;
     c.text(
-        &[(zeros, ZEROS), (rest, WHITE)],
+        &[(zeros, ZEROS), (rest, readout_colour(dial))],
         at(254.0, 0.0).0,
         at(0.0, 24.0).1 - 7.0 * size,
         size,
@@ -646,7 +741,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         g0,
         g1,
         6.0 * unit,
-        mix(gear_col, TRUCK_PANEL, 0.84),
+        mix(gear_col, panel_colour(dial, TRUCK_PANEL), 0.84),
         1.0,
         None,
     );
@@ -663,7 +758,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         let (text, colour) = if manual {
             ("MAN", MANUAL)
         } else {
-            ("AUTO", LABEL)
+            ("AUTO", text_colour(dial, LABEL))
         };
         c.text(
             &[(text, colour)],
@@ -772,6 +867,31 @@ mod tests {
     }
 
     #[test]
+    fn every_colour_zone_changes_every_panel_it_names() {
+        type Set = fn(&mut Colors, Option<[u8; 3]>);
+        let zones: [(&str, Set); 9] = [
+            ("low", |c, v| c.low = v),
+            ("mid", |c, v| c.mid = v),
+            ("redline", |c, v| c.redline = v),
+            ("needle", |c, v| c.needle = v),
+            ("gear", |c, v| c.gear = v),
+            ("fuel", |c, v| c.fuel = v),
+            ("panel", |c, v| c.panel = v),
+            ("trim", |c, v| c.trim = v),
+            ("text", |c, v| c.text = v),
+        ];
+        for style in [Style::Sport, Style::Retro, Style::Truck] {
+            let (plain, ..) = render_rgba(style, &dial(true), 1.0);
+            for (name, set) in zones {
+                let mut d = dial(true);
+                set(&mut d.colors, Some([0x12, 0x34, 0x56]));
+                let (painted, ..) = render_rgba(style, &d, 1.0);
+                assert!(plain != painted, "{style:?} ignores the {name} colour");
+            }
+        }
+    }
+
+    #[test]
     fn the_faces_end_inside_their_panels() {
         for style in [Style::Sport, Style::Retro, Style::Truck] {
             assert!(face_bottom(style) < logical(style).1 + 0.1);
@@ -797,6 +917,41 @@ mod tests {
                 let mut d = dial(revs);
                 d.needle = needle;
                 d.speed = speed;
+                let (rgba, w, h) = render_rgba(style, &d, 2.0);
+                std::fs::write(format!("{dir}/moto-{name}-{case}-{w}x{h}.rgba"), rgba).unwrap();
+            }
+            for (case, c) in [
+                (
+                    "amber",
+                    [
+                        0xF2D9A0, 0xFFB040, 0xE53B2F, 0xFF8A1E, 0xFFB040, 0xFFD080, 0xFFB040,
+                        0x140E07, 0xB0884A, 0xF2D9A0,
+                    ],
+                ),
+                (
+                    "blue",
+                    [
+                        0x4FC3F7, 0x7C9CFF, 0xFF5A6E, 0xE8F1FF, 0x6BE0FF, 0x8AB4FF, 0x7FE0C8,
+                        0x070D1C, 0x3A5A9C, 0x9FB8E6,
+                    ],
+                ),
+            ] {
+                let rgb = |v: u32| Some([(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+                let mut d = dial(true);
+                d.needle = 450;
+                d.speed = 74;
+                d.colors = Colors {
+                    low: rgb(c[0]),
+                    mid: rgb(c[1]),
+                    redline: rgb(c[2]),
+                    needle: rgb(c[3]),
+                    gear: rgb(c[4]),
+                    nos: rgb(c[5]),
+                    fuel: rgb(c[6]),
+                    panel: rgb(c[7]),
+                    trim: rgb(c[8]),
+                    text: rgb(c[9]),
+                };
                 let (rgba, w, h) = render_rgba(style, &d, 2.0);
                 std::fs::write(format!("{dir}/moto-{name}-{case}-{w}x{h}.rgba"), rgba).unwrap();
             }

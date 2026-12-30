@@ -779,6 +779,7 @@ enum ItemId {
     GpsAvoidHighways,
     ResetGps,
     // COLORS
+    ColorTheme,
     ColorZone(ColorZone),
     ColorRgb(ColorZone, u8),
     ResetColors,
@@ -992,9 +993,15 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(ResetGps),
         ],
         Tab::Colors => {
-            let mut out = Vec::with_capacity(14);
-            out.push(Header("GAUGE COLORS"));
-            for &zone in &COLOR_ZONES {
+            let mut out = Vec::with_capacity(18);
+            out.push(Header("THEME"));
+            out.push(Item(ColorTheme));
+            for (n, &zone) in COLOR_ZONES.iter().enumerate() {
+                if n == 0 {
+                    out.push(Header("GAUGE COLORS"));
+                } else if n == 7 {
+                    out.push(Header("PANEL & TEXT"));
+                }
                 out.push(Item(ColorZone(zone)));
                 if rgb_open == Some(zone) {
                     out.push(Item(ColorRgb(zone, 0)));
@@ -1156,9 +1163,12 @@ enum ColorZone {
     Gear = 4,
     Nos = 5,
     Fuel = 6,
+    Panel = 7,
+    Trim = 8,
+    Text = 9,
 }
 
-const COLOR_ZONES: [ColorZone; 7] = [
+const COLOR_ZONES: [ColorZone; 10] = [
     ColorZone::Low,
     ColorZone::Mid,
     ColorZone::Redline,
@@ -1166,6 +1176,9 @@ const COLOR_ZONES: [ColorZone; 7] = [
     ColorZone::Gear,
     ColorZone::Nos,
     ColorZone::Fuel,
+    ColorZone::Panel,
+    ColorZone::Trim,
+    ColorZone::Text,
 ];
 
 impl ColorZone {
@@ -1178,6 +1191,9 @@ impl ColorZone {
             Self::Gear => "Gear Text",
             Self::Nos => "NOS Bar",
             Self::Fuel => "Fuel / Charge",
+            Self::Panel => "Panel / Face",
+            Self::Trim => "Trim / Bezel",
+            Self::Text => "Text / Numbers",
         }
     }
 
@@ -1190,6 +1206,9 @@ impl ColorZone {
             Self::Gear => c.gear,
             Self::Nos => c.nos,
             Self::Fuel => c.fuel,
+            Self::Panel => c.panel,
+            Self::Trim => c.trim,
+            Self::Text => c.text,
         }
     }
 
@@ -1202,6 +1221,9 @@ impl ColorZone {
             Self::Gear => c.gear = v,
             Self::Nos => c.nos = v,
             Self::Fuel => c.fuel = v,
+            Self::Panel => c.panel = v,
+            Self::Trim => c.trim = v,
+            Self::Text => c.text = v,
         }
     }
 
@@ -1214,6 +1236,9 @@ impl ColorZone {
             Self::Gear => [0xF5, 0xFA, 0xFF],
             Self::Nos => [0x78, 0xBF, 0xFF],
             Self::Fuel => [0xFF, 0xC4, 0x5C],
+            Self::Panel => [0x08, 0x0A, 0x0F],
+            Self::Trim => [0x9A, 0x9C, 0xA4],
+            Self::Text => [0xB0, 0xB8, 0xC6],
         }
     }
 }
@@ -2169,6 +2194,126 @@ pub fn filter_keyboard(held_vks: &[u8], modifier_held: bool, now: Instant) -> (b
 
 fn find_preset_index(rgb: Option<[u8; 3]>) -> Option<usize> {
     COLOR_PRESETS.iter().position(|p| p.rgb == rgb)
+}
+
+/// A named set of colours for every zone, in the order low, mid, redline, needle, gear, nos, fuel,
+/// panel, trim, text. `None` leaves a zone to the style.
+struct Theme {
+    name: &'static str,
+    zones: [Option<u32>; 10],
+}
+
+const fn hex(v: u32) -> Option<u32> {
+    Some(v)
+}
+
+const THEMES: [Theme; 5] = [
+    Theme {
+        name: "Stock",
+        zones: [None; 10],
+    },
+    Theme {
+        name: "Night Blue",
+        zones: [
+            hex(0x4FC3F7),
+            hex(0x7C9CFF),
+            hex(0xFF5A6E),
+            hex(0xE8F1FF),
+            hex(0x6BE0FF),
+            hex(0x8AB4FF),
+            hex(0x7FE0C8),
+            hex(0x070D1C),
+            hex(0x3A5A9C),
+            hex(0x9FB8E6),
+        ],
+    },
+    Theme {
+        name: "Amber Retro",
+        zones: [
+            hex(0xF2D9A0),
+            hex(0xFFB040),
+            hex(0xE53B2F),
+            hex(0xFF8A1E),
+            hex(0xFFB040),
+            hex(0xFFD080),
+            hex(0xFFB040),
+            hex(0x140E07),
+            hex(0xB0884A),
+            hex(0xF2D9A0),
+        ],
+    },
+    Theme {
+        name: "Red Sport",
+        zones: [
+            hex(0xFFFFFF),
+            hex(0xFFA030),
+            hex(0xFF1E2D),
+            hex(0xFFFFFF),
+            hex(0xFF3B3B),
+            hex(0xFF7A7A),
+            hex(0xFFC050),
+            hex(0x100406),
+            hex(0xC0202C),
+            hex(0xD8C0C4),
+        ],
+    },
+    Theme {
+        name: "Green Terminal",
+        zones: [
+            hex(0x3DFF7A),
+            hex(0xB6FF4A),
+            hex(0xFF4D4D),
+            hex(0xA8FFC0),
+            hex(0x3DFF7A),
+            hex(0x6AFFD0),
+            hex(0xB6FF4A),
+            hex(0x020A05),
+            hex(0x1F8A4A),
+            hex(0x7FD89A),
+        ],
+    },
+];
+
+impl Theme {
+    fn colors(&self) -> DialColors {
+        let z = self
+            .zones
+            .map(|v| v.map(|rgb| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]));
+        DialColors {
+            low: z[0],
+            mid: z[1],
+            redline: z[2],
+            needle: z[3],
+            gear: z[4],
+            nos: z[5],
+            fuel: z[6],
+            panel: z[7],
+            trim: z[8],
+            text: z[9],
+        }
+    }
+}
+
+fn theme_index(colors: DialColors) -> Option<usize> {
+    THEMES.iter().position(|t| t.colors() == colors)
+}
+
+/// The name of the theme whose colours these are, or `Custom`.
+fn theme_name(colors: DialColors) -> &'static str {
+    theme_index(colors).map_or("Custom", |i| THEMES[i].name)
+}
+
+/// The colours of the theme after (or before) the one in use. Custom colours go to the first theme
+/// forward and the last one back.
+fn next_theme(colors: DialColors, dir: i32) -> DialColors {
+    let n = THEMES.len();
+    let next = match theme_index(colors) {
+        Some(i) if dir >= 0 => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+        None if dir >= 0 => 0,
+        None => n - 1,
+    };
+    THEMES[next].colors()
 }
 
 fn cycle_preset(cur: Option<[u8; 3]>, dir: i32) -> Option<[u8; 3]> {
@@ -3589,6 +3734,15 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                 cfg_dirty = true;
             }
         }
+        ColorTheme if dir != 0 || confirm => {
+            st.rgb_open = None;
+            config::update_live(
+                |c| c.dial_colors = next_theme(c.dial_colors, step_dir),
+                false,
+            );
+            cfg_dirty = true;
+            st.ensure_selected_visible();
+        }
         ColorRgb(zone, ch) if dir != 0 => {
             config::update_live(
                 |c| {
@@ -4964,6 +5118,12 @@ fn build_rows(
             ),
 
             // ---- COLORS ----
+            ColorTheme => RowRender::item(
+                "Theme",
+                format!("< {} >", theme_name(cfg.dial_colors)),
+                ValueTone::Normal,
+                false,
+            ),
             ColorZone(zone) => {
                 let cur = zone.get(&cfg.dial_colors);
                 let swatch_rgb = cur.unwrap_or_else(|| zone.fallback_rgb());
@@ -6273,9 +6433,43 @@ fn item_description(id: ItemId) -> &'static str {
         ResetHud => "Resets speedometer, odometer, minimap zoom, and HDR defaults.",
         ResetGps => "Resets GPS display, 3D world arrows, and x3GPS routing defaults.",
         // COLORS
-        ColorZone(_) => "Left/Right: cycle 20 presets  |  Enter/Click label: expand RGB sliders.",
+        ColorTheme => {
+            "Left/Right: load a whole set of colors (replaces all 10 below)  |  Custom = your own."
+        }
+        ColorZone(zone) => match zone {
+            self::ColorZone::Low => {
+                "Low RPM: ticks, bar and numbers  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Mid => {
+                "Mid RPM, just before the redline  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Redline => {
+                "Redline bands, ticks and warnings  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Needle => {
+                "Needles, and the big speed on Sport TFT and Truck / Bus  |  Left/Right: presets  |  Enter: RGB."
+            }
+            self::ColorZone::Gear => {
+                "The gear letter and its box  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Nos => {
+                "The nitrous bar and icon  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Fuel => {
+                "The fuel or charge bar and icon  |  Left/Right: presets  |  Enter: RGB sliders."
+            }
+            self::ColorZone::Panel => {
+                "Face and background of Sport TFT, Retro Clocks, Truck / Bus  |  Left/Right: presets  |  Enter: RGB."
+            }
+            self::ColorZone::Trim => {
+                "Bezels and borders of Sport TFT, Retro Clocks, Truck / Bus  |  Left/Right: presets  |  Enter: RGB."
+            }
+            self::ColorZone::Text => {
+                "Scale numbers, the unit and AUTO on every style  |  Left/Right: presets  |  Enter: RGB."
+            }
+        },
         ColorRgb(_, _) => "Drag slider or Left/Right to fine-tune this RGB channel (0 - 255).",
-        ResetColors => "Resets all 7 speedometer color zones back to default.",
+        ResetColors => "Resets all 10 speedometer color zones back to default.",
         // CONTROLS
         Bind(t) if t.is_pad() => {
             "Enter / A: press new gamepad button  |  Left/Right: cycle choices."
@@ -6447,6 +6641,40 @@ pub(crate) static TEST_OVERLAY_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
+    use super::{THEMES, next_theme, theme_name};
+    use crate::dial::Colors as TestColors;
+
+    #[test]
+    fn every_theme_is_told_apart_and_the_cycle_goes_round() {
+        for (i, a) in THEMES.iter().enumerate() {
+            for b in &THEMES[i + 1..] {
+                assert_ne!(a.colors(), b.colors(), "{} and {} match", a.name, b.name);
+            }
+            assert_eq!(theme_name(a.colors()), a.name);
+        }
+        let mut at = THEMES[0].colors();
+        for _ in 0..THEMES.len() {
+            at = next_theme(at, 1);
+        }
+        assert_eq!(at, THEMES[0].colors());
+        assert_eq!(
+            next_theme(THEMES[0].colors(), -1),
+            THEMES[THEMES.len() - 1].colors()
+        );
+    }
+
+    #[test]
+    fn colours_that_match_no_theme_are_custom_and_leave_to_the_first_or_last_theme() {
+        let custom = TestColors {
+            low: Some([1, 2, 3]),
+            ..TestColors::default()
+        };
+        assert_eq!(theme_name(custom), "Custom");
+        assert_eq!(next_theme(custom, 1), THEMES[0].colors());
+        assert_eq!(next_theme(custom, -1), THEMES[THEMES.len() - 1].colors());
+        assert_eq!(THEMES[0].colors(), TestColors::default());
+    }
+
     use super::*;
 
     #[test]

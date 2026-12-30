@@ -747,6 +747,7 @@ enum ItemId {
     ResetWheel,
     // HUD
     SpeedoLayout,
+    SpeedoLayoutBike,
     SpeedoUnits,
     SpeedoBoatKnots,
     SpeedoLamps,
@@ -943,6 +944,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
         Tab::Hud => vec![
             Header("SPEEDOMETER"),
             Item(SpeedoLayout),
+            Item(SpeedoLayoutBike),
             Item(SpeedoUnits),
             Item(SpeedoBoatKnots),
             Item(SpeedoLamps),
@@ -3320,6 +3322,18 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoLayoutBike => {
+            config::update_live(
+                |c| {
+                    c.speedometer_layout_bike = config::SpeedoLayout::cycle_optional(
+                        c.speedometer_layout_bike,
+                        step_dir >= 0,
+                    );
+                },
+                false,
+            );
+            cfg_dirty = true;
+        }
         SpeedoUnits => {
             config::update_live(
                 |c| {
@@ -3496,6 +3510,7 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.speedometer_boost_all = def.speedometer_boost_all;
                     c.speedometer_popup_avoid = def.speedometer_popup_avoid;
                     c.speedometer_layout = def.speedometer_layout;
+                    c.speedometer_layout_bike = def.speedometer_layout_bike;
                     c.speedometer_scale = def.speedometer_scale;
                     c.speedometer_opacity = def.speedometer_opacity;
                     c.speedometer_x = def.speedometer_x;
@@ -4707,6 +4722,16 @@ fn build_rows(
             SpeedoLayout => RowRender::item(
                 "Layout",
                 format!("< {} >", cfg.speedometer_layout.display_name()),
+                ValueTone::Normal,
+                false,
+            ),
+            SpeedoLayoutBike => RowRender::item(
+                "Bike Layout",
+                format!(
+                    "< {} >",
+                    cfg.speedometer_layout_bike
+                        .map_or("Same As Cars", config::SpeedoLayout::display_name)
+                ),
                 ValueTone::Normal,
                 false,
             ),
@@ -6143,7 +6168,12 @@ fn item_description(id: ItemId) -> &'static str {
         WheelBind(_) => "Enter / Click: press wheel button or H-shifter gate  |  Left/Right: step.",
         ResetWheel => "Resets all wheel axes, buttons, H-shifter gates, and FFB to defaults.",
         // HUD
-        SpeedoLayout => "Cycles speedometer style: Dial, Forza, NFS, Man6, Gear, or Off.",
+        SpeedoLayout => {
+            "Cycles speedometer style: Dial, Forza, NFS, Sport TFT, Retro Clocks, Man6, Gear, or Off."
+        }
+        SpeedoLayoutBike => {
+            "The style used on motorcycles. Same As Cars keeps the one above; Sport TFT and Retro Clocks are made for bikes."
+        }
         SpeedoUnits => "Speed & odometer display units (MPH, KMH, or OFF).",
         SpeedoBoatKnots => {
             "Displays speed in knots (KTS) and odometer in nautical miles (NM) when on boats."

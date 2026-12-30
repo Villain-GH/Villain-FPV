@@ -5,11 +5,14 @@
 //!   with solid glowing fill, bold gear badge, and oversized digital speed readout.
 //! - `Nfs` (`speedometer_layout = nfs`): Need for Speed-inspired segmented neon cyan/magenta/red
 //!   RPM blocks, glowing NOS bar, angled gear badge, and shift-light flash at redline.
+//! - `Sport`, `Retro` and `Truck` (`speedometer_layout = sport` / `retro` / `truck`): the
+//!   motorcycle and truck panels, in `moto`.
 
 pub(crate) mod boost;
 pub(crate) mod drums;
 pub(crate) mod font;
 mod forza;
+mod moto;
 mod nfs;
 
 pub use drums::Odometer;
@@ -44,6 +47,9 @@ pub enum Style {
     Classic,
     Forza,
     Nfs,
+    Sport,
+    Retro,
+    Truck,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +114,10 @@ pub struct Dial {
     pub gauges: Vec<Level>,
     /// Optional per-zone custom colors (`None` uses the style's built-in palette).
     pub colors: Colors,
+    /// The needle's scale is the engine's revs, not the speed.
+    pub revs: bool,
+    /// The scale of the speed, for the panels that show it on a gauge of its own.
+    pub speed_scale: Scale,
 }
 
 /// The middle of bar `i`'s width, from the dial's centre.
@@ -584,16 +594,25 @@ impl Painter {
     pub fn render(&mut self, style: Style, dial: &Dial, k: f32) -> (&[u8], u32, u32) {
         let k = k.clamp(0.4, 3.0);
         let pad = 6.0;
-        let logical_w = dial.width() as f32 + pad * 2.0;
-        let logical_h = HEIGHT as f32 + pad * 2.0;
-        let w = (logical_w * k).ceil().max(8.0) as u32;
-        let h = (logical_h * k).ceil().max(8.0) as u32;
+        let (panel_w, panel_h) = match style {
+            Style::Sport | Style::Retro | Style::Truck => {
+                let (w, h) = moto::logical(style);
+                (w * ZOOM, h * ZOOM)
+            }
+            _ => (dial.width() as f32, HEIGHT as f32),
+        };
+        let w = ((panel_w + pad * 2.0) * k).ceil().max(8.0) as u32;
+        let h = ((panel_h + pad * 2.0) * k).ceil().max(8.0) as u32;
         let unit = k * ZOOM;
-        let dial_x = dial.width() as f32 / ZOOM - SIZE;
-        let origin = (pad * k + dial_x * unit, pad * k);
-        let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
         let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
             let mut c = Canvas::new(rgba, w as i32, h as i32);
+            if matches!(style, Style::Sport | Style::Retro | Style::Truck) {
+                moto::face(&mut c, (pad * k, pad * k), unit, dial, layer, style);
+                return;
+            }
+            let dial_x = dial.width() as f32 / ZOOM - SIZE;
+            let origin = (pad * k + dial_x * unit, pad * k);
+            let centre = (origin.0 + SIZE * unit / 2.0, origin.1 + SIZE * unit / 2.0);
             draw_side_bars(
                 &mut c,
                 origin,
@@ -607,6 +626,7 @@ impl Painter {
                 Style::Classic => face_classic(&mut c, centre, unit, dial, layer),
                 Style::Forza => forza::face(&mut c, centre, unit, dial, layer, marks),
                 Style::Nfs => nfs::face(&mut c, centre, unit, dial, layer, marks),
+                Style::Sport | Style::Retro | Style::Truck => {}
             }
         };
         let fixed = fixed_parts(dial);
@@ -627,6 +647,17 @@ impl Painter {
         paint(&mut self.frame, &mut self.marks, Layer::Front);
         (&self.frame, w, h)
     }
+}
+
+/// How far below the top of a canvas rendered at scale `k` the face of `style` ends, in pixels:
+/// the bottom edge the boost gauge lines up with.
+pub fn face_bottom(style: Style, k: f32) -> f32 {
+    let k = k.clamp(0.4, 3.0);
+    let units = match style {
+        Style::Sport | Style::Retro | Style::Truck => moto::face_bottom(style),
+        _ => SIZE,
+    };
+    6.0 * k + units * k * ZOOM
 }
 
 /// Renders `dial` in the requested `style` at scale `k` into a tight straight-RGBA8 buffer.
@@ -1024,6 +1055,13 @@ mod tests {
                     percent: 38,
                 },
             ],
+            revs: true,
+            speed_scale: Scale {
+                top: 160,
+                step: 20,
+                per: 1,
+                red: 720,
+            },
             colors: Colors::default(),
         }
     }
@@ -1031,7 +1069,14 @@ mod tests {
     #[test]
     fn all_styles_render_nonempty_rgba() {
         let d = sample_dial();
-        for style in [Style::Classic, Style::Forza, Style::Nfs] {
+        for style in [
+            Style::Classic,
+            Style::Forza,
+            Style::Nfs,
+            Style::Sport,
+            Style::Retro,
+            Style::Truck,
+        ] {
             let (rgba, w, h) = render_rgba(style, &d, 1.0);
             assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);
             let lit = rgba
@@ -1085,6 +1130,13 @@ mod tests {
                             percent: 72,
                         },
                     ],
+                    revs: true,
+                    speed_scale: Scale {
+                        top: 160,
+                        step: 20,
+                        per: 1,
+                        red: 720,
+                    },
                     colors: Colors::default(),
                 },
             ),
@@ -1118,6 +1170,13 @@ mod tests {
                             percent: 54,
                         },
                     ],
+                    revs: true,
+                    speed_scale: Scale {
+                        top: 160,
+                        step: 20,
+                        per: 1,
+                        red: 720,
+                    },
                     colors: Colors::default(),
                 },
             ),
@@ -1151,6 +1210,13 @@ mod tests {
                             percent: 41,
                         },
                     ],
+                    revs: true,
+                    speed_scale: Scale {
+                        top: 160,
+                        step: 20,
+                        per: 1,
+                        red: 720,
+                    },
                     colors: Colors::default(),
                 },
             ),
@@ -1184,6 +1250,13 @@ mod tests {
                             percent: 88,
                         },
                     ],
+                    revs: true,
+                    speed_scale: Scale {
+                        top: 160,
+                        step: 20,
+                        per: 1,
+                        red: 720,
+                    },
                     colors: Colors {
                         low: Some([0x39, 0xFF, 0x88]),
                         mid: Some([0xFF, 0xD4, 0x26]),

@@ -86,11 +86,11 @@ pub fn side(k: f32) -> u32 {
     (GAUGE * k * ZOOM + PAD * 2.0 * k).ceil().max(8.0) as u32
 }
 
-/// How far below the dial canvas's top the gauge canvas's top goes, in pixels at scale `k`, so
-/// the bottom edges of the two faces line up.
-pub fn top_offset(k: f32) -> f32 {
+/// How far below the gauge canvas's top its face ends, in pixels at scale `k`, so the face's
+/// bottom edge can be lined up with the speedometer face's.
+pub fn face_bottom(k: f32) -> f32 {
     let k = k.clamp(0.4, 3.0);
-    (SIZE - GAUGE) * k * ZOOM
+    PAD * k + GAUGE * k * ZOOM
 }
 
 /// Seven segments, `a` (top) to `g` (middle), as bits `0..=6`.

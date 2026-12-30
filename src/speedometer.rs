@@ -3,6 +3,7 @@
 //!   center gear ring, MAN/AUTO tag, big speed readout, and curved NOS + Fuel/Charge side arcs.
 //! - Compact `man6` layout: gear, mode, RPM, speed, segmented rev bar, NOS & Fuel/Charge bars.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,8 @@ struct Reading {
     fuel: Option<Tank>,
     /// The game's turbo level, `-1.0` (vacuum) to `1.0` (full boost); `None` without a turbo.
     boost: Option<f32>,
+    /// The player is on a motorcycle.
+    bike: bool,
 }
 
 const DEMO: Reading = Reading {
@@ -70,6 +73,7 @@ const DEMO: Reading = Reading {
         electric: false,
     }),
     boost: Some(0.45),
+    bike: false,
 };
 
 /// The odometer as the Manual 6 layout draws it.
@@ -107,6 +111,7 @@ struct State {
     popup_avoid: SpeedoPopupMode,
     gps_route_hud: bool,
     layout: SpeedoLayout,
+    layout_bike: Option<SpeedoLayout>,
     scale: f32,
     opacity: f32,
     pos_x: f32,
@@ -148,6 +153,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     popup_avoid: SpeedoPopupMode::MoveAway,
     gps_route_hud: true,
     layout: SpeedoLayout::Dial,
+    layout_bike: None,
     scale: 1.0,
     opacity: 0.80,
     pos_x: 98.0,
@@ -212,6 +218,7 @@ pub fn apply_config(cfg: &Config) {
     s.popup_avoid = cfg.speedometer_popup_avoid;
     s.gps_route_hud = cfg.gps_route_hud;
     s.layout = cfg.speedometer_layout;
+    s.layout_bike = cfg.speedometer_layout_bike;
     s.scale = cfg.speedometer_scale;
     s.opacity = cfg.speedometer_opacity;
     s.pos_x = cfg.speedometer_x;
@@ -353,18 +360,27 @@ fn rpm_scale(redline: u32) -> Scale {
     }
 }
 
-/// Cycles speedometer layout in-game (`dial -> forza -> nfs -> man6 -> gear -> off`)
-/// and persists the choice to `villain_fpv.ini`.
+/// Set while the player is on a motorcycle, so the cycle key changes the layout that applies.
+static ON_BIKE: AtomicBool = AtomicBool::new(false);
+
+/// Cycles speedometer layout in-game (`dial -> forza -> nfs -> sport -> retro -> man6 -> gear ->
+/// off`) and persists the choice to `villain_fpv.ini`. On a motorcycle with a layout of its own
+/// (`speedometer_layout_bike`), it cycles that one.
 pub fn cycle_layout() {
+    let bike = ON_BIKE.load(Ordering::Relaxed);
     let cfg = crate::config::update_live(
-        |c| {
-            c.speedometer_layout = c.speedometer_layout.next_cycle();
+        |c| match c.speedometer_layout_bike {
+            Some(l) if bike => c.speedometer_layout_bike = Some(l.next_cycle()),
+            _ => c.speedometer_layout = c.speedometer_layout.next_cycle(),
         },
         true,
     );
     crate::log(&format!(
         "speedometer: cycled layout -> {}",
-        cfg.speedometer_layout.as_ini()
+        match cfg.speedometer_layout_bike {
+            Some(l) if bike => l.as_ini(),
+            _ => cfg.speedometer_layout.as_ini(),
+        }
     ));
 }
 
@@ -481,6 +497,7 @@ impl State {
             } else {
                 None
             },
+            bike: crate::hud_telemetry::on_motorbike(base),
         })
     }
 }
@@ -489,7 +506,7 @@ pub fn draw(ov: &Overlay, base: usize) {
     let mut s = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let menu_open = crate::overlay_menu::is_open();
     if s.units == SpeedoUnits::Off
-        || s.layout == SpeedoLayout::Off
+        || (s.layout == SpeedoLayout::Off && s.layout_bike.is_none_or(|l| l == SpeedoLayout::Off))
         || ov.width <= 0.0
         || ov.height <= 0.0
     {
@@ -543,6 +560,15 @@ pub fn draw(ov: &Overlay, base: usize) {
         s.dodge_dy = 0.0;
         return;
     };
+    ON_BIKE.store(r.bike, Ordering::Relaxed);
+    let layout = if r.bike {
+        s.layout_bike.unwrap_or(s.layout)
+    } else {
+        s.layout
+    };
+    if layout == SpeedoLayout::Off {
+        return;
+    }
     let display = DisplayUnits::resolve(s.units, s.boat_knots, r.in_watercraft);
     let (scale, target_val, revs) = match r.gearbox.filter(|g| g.redline_rpm >= 1000) {
         Some(g) => (rpm_scale(g.redline_rpm), g.rpm as f32, true),
@@ -560,12 +586,12 @@ pub fn draw(ov: &Overlay, base: usize) {
     s.last_draw = Some(now);
     let frac = (s.needle / f32::from(scale.top)).clamp(0.0, 1.0);
     let ui_scale = (ov.height / 1080.0).max(0.5) * s.scale;
-    let approx_w = match s.layout {
+    let approx_w = match layout {
         SpeedoLayout::Gear => 78.0 * ui_scale,
         SpeedoLayout::Man6 => 186.0 * ui_scale,
         _ => s.canvas.as_ref().map_or(210.0 * ui_scale, |c| c.w as f32),
     };
-    let approx_h = match s.layout {
+    let approx_h = match layout {
         SpeedoLayout::Gear => 76.0 * ui_scale,
         SpeedoLayout::Man6 => 110.0 * ui_scale,
         _ => s.canvas.as_ref().map_or(210.0 * ui_scale, |c| c.h as f32),
@@ -605,12 +631,12 @@ pub fn draw(ov: &Overlay, base: usize) {
         return;
     }
     let dodge_off = (dodge.dx, dodge.dy);
-    match s.layout {
+    match layout {
         SpeedoLayout::Dial => draw_dial_canvas(
             ov,
             &mut s,
             &r,
-            display,
+            (display, revs),
             scale,
             frac,
             ui_scale,
@@ -622,7 +648,7 @@ pub fn draw(ov: &Overlay, base: usize) {
             ov,
             &mut s,
             &r,
-            display,
+            (display, revs),
             scale,
             frac,
             ui_scale,
@@ -634,11 +660,47 @@ pub fn draw(ov: &Overlay, base: usize) {
             ov,
             &mut s,
             &r,
-            display,
+            (display, revs),
             scale,
             frac,
             ui_scale,
             DialStyle::Nfs,
+            dodge_off,
+            eff_opacity,
+        ),
+        SpeedoLayout::Sport => draw_dial_canvas(
+            ov,
+            &mut s,
+            &r,
+            (display, revs),
+            scale,
+            frac,
+            ui_scale,
+            DialStyle::Sport,
+            dodge_off,
+            eff_opacity,
+        ),
+        SpeedoLayout::Retro => draw_dial_canvas(
+            ov,
+            &mut s,
+            &r,
+            (display, revs),
+            scale,
+            frac,
+            ui_scale,
+            DialStyle::Retro,
+            dodge_off,
+            eff_opacity,
+        ),
+        SpeedoLayout::Truck => draw_dial_canvas(
+            ov,
+            &mut s,
+            &r,
+            (display, revs),
+            scale,
+            frac,
+            ui_scale,
+            DialStyle::Truck,
             dodge_off,
             eff_opacity,
         ),
@@ -669,7 +731,7 @@ pub fn draw(ov: &Overlay, base: usize) {
         ),
         SpeedoLayout::Off => {}
     }
-    if s.layout != SpeedoLayout::Off {
+    if layout != SpeedoLayout::Off {
         let strip_top = draw_assist_strip(
             ov,
             display,
@@ -1111,7 +1173,7 @@ fn draw_dial_canvas(
     ov: &Overlay,
     s: &mut State,
     r: &Reading,
-    display: DisplayUnits,
+    (display, revs): (DisplayUnits, bool),
     scale: Scale,
     frac: f32,
     ui_scale: f32,
@@ -1152,6 +1214,16 @@ fn draw_dial_canvas(
         alert: r.gearbox.is_some_and(|g| g.refused),
         gauges,
         colors: s.colors,
+        revs,
+        speed_scale: {
+            let speed = display.speed_scale();
+            dial::Scale {
+                top: speed.top,
+                step: speed.step,
+                per: speed.per,
+                red: (speed.red_frac * 1000.0).round().clamp(0.0, 1000.0) as u16,
+            }
+        },
     };
     let k = (ui_scale * 0.90).clamp(0.45, 4.5);
     let k_bits = k.to_bits();
@@ -1200,13 +1272,14 @@ fn draw_dial_canvas(
                 ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, opacity,
             );
         }
-        let dial_rect = (x, y, c.w as f32);
-        draw_boost_gauge(ov, s, r, k, dial_rect, opacity);
+        let face_bottom = y + dial::face_bottom(style, k);
+        draw_boost_gauge(ov, s, r, k, (x, c.w as f32, face_bottom), opacity);
     }
 }
 
 /// The boost gauge beside the dial, on its left (on its right where the left is off screen),
-/// its bottom edge level with the dial's. `dial` is the dial canvas's `(x, y, width)`.
+/// its bottom edge level with the dial's. `dial` is the dial canvas's `(x, width, face_bottom)`:
+/// where its face ends, in screen pixels.
 fn draw_boost_gauge(
     ov: &Overlay,
     s: &mut State,
@@ -1260,8 +1333,8 @@ fn draw_boost_gauge(
     };
     let w = side as f32;
     let left = dial.0 - w;
-    let x = if left >= 0.0 { left } else { dial.0 + dial.2 };
-    let y = dial.1 + dial::boost::top_offset(k);
+    let x = if left >= 0.0 { left } else { dial.0 + dial.1 };
+    let y = dial.2 - dial::boost::face_bottom(k);
     unsafe {
         (ov.canvas_draw)(ov.ctx, c.id, x, y, w, w, 1.0, 1.0, 1.0, opacity);
     }

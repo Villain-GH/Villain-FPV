@@ -152,32 +152,50 @@ pub enum SpeedoLayout {
     Dial,
     Forza,
     Nfs,
+    Sport,
+    Retro,
+    Truck,
     Man6,
     Gear,
     Off,
 }
 
 impl SpeedoLayout {
+    pub const ALL: [Self; 9] = [
+        Self::Dial,
+        Self::Forza,
+        Self::Nfs,
+        Self::Sport,
+        Self::Retro,
+        Self::Truck,
+        Self::Man6,
+        Self::Gear,
+        Self::Off,
+    ];
+
     pub fn next_cycle(self) -> Self {
-        match self {
-            Self::Dial => Self::Forza,
-            Self::Forza => Self::Nfs,
-            Self::Nfs => Self::Man6,
-            Self::Man6 => Self::Gear,
-            Self::Gear => Self::Off,
-            Self::Off => Self::Dial,
-        }
+        let n = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
+        Self::ALL[(n + 1) % Self::ALL.len()]
     }
 
     pub fn prev_cycle(self) -> Self {
-        match self {
-            Self::Dial => Self::Off,
-            Self::Forza => Self::Dial,
-            Self::Nfs => Self::Forza,
-            Self::Man6 => Self::Nfs,
-            Self::Gear => Self::Man6,
-            Self::Off => Self::Gear,
-        }
+        let n = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
+        Self::ALL[(n + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    /// The layout after (or before) `current` in the list that starts with `None`, which stands
+    /// for no layout of its own: the one that applies otherwise.
+    pub fn cycle_optional(current: Option<Self>, forward: bool) -> Option<Self> {
+        let count = Self::ALL.len() + 1;
+        let at = current.map_or(0, |l| {
+            1 + Self::ALL.iter().position(|&a| a == l).unwrap_or(0)
+        });
+        let to = if forward {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        to.checked_sub(1).map(|n| Self::ALL[n])
     }
 
     pub fn as_ini(self) -> &'static str {
@@ -185,6 +203,9 @@ impl SpeedoLayout {
             Self::Dial => "dial",
             Self::Forza => "forza",
             Self::Nfs => "nfs",
+            Self::Sport => "sport",
+            Self::Retro => "retro",
+            Self::Truck => "truck",
             Self::Man6 => "man6",
             Self::Gear => "gear",
             Self::Off => "off",
@@ -196,10 +217,29 @@ impl SpeedoLayout {
             Self::Dial => "Dial",
             Self::Forza => "Forza",
             Self::Nfs => "NFS",
+            Self::Sport => "Sport TFT",
+            Self::Retro => "Retro Clocks",
+            Self::Truck => "Truck / Bus",
             Self::Man6 => "Man6 Box",
             Self::Gear => "Gear Only",
             Self::Off => "Off",
         }
+    }
+
+    /// The layout a setting's value names.
+    pub fn parse(val: &str) -> Option<Self> {
+        Some(match val.trim().to_ascii_lowercase().as_str() {
+            "dial" | "classic" | "verbose" => Self::Dial,
+            "forza" => Self::Forza,
+            "nfs" | "needforspeed" | "street" => Self::Nfs,
+            "sport" | "tft" | "sportbike" => Self::Sport,
+            "retro" | "clocks" | "cafe" | "twin" => Self::Retro,
+            "truck" | "bus" | "hgv" => Self::Truck,
+            "man6" | "box" => Self::Man6,
+            "gear" | "gear_only" | "minimal" => Self::Gear,
+            "off" | "none" | "hidden" => Self::Off,
+            _ => return None,
+        })
     }
 }
 
@@ -398,6 +438,8 @@ pub struct Config {
     pub speedometer_boost_all: bool,
     pub speedometer_popup_avoid: SpeedoPopupMode,
     pub speedometer_layout: SpeedoLayout,
+    /// The layout on a motorcycle; `None` uses `speedometer_layout` there too.
+    pub speedometer_layout_bike: Option<SpeedoLayout>,
     pub speedometer_scale: f32,
     pub speedometer_opacity: f32,
     pub speedometer_x: f32,
@@ -516,6 +558,7 @@ impl Default for Config {
             speedometer_boost_all: false,
             speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
             speedometer_layout: SpeedoLayout::Dial,
+            speedometer_layout_bike: None,
             speedometer_scale: 1.0,
             speedometer_opacity: 0.80,
             speedometer_x: 98.0,
@@ -680,15 +723,18 @@ impl Config {
                         cfg.speedometer_popup_avoid = m;
                     }
                 }
-                "speedometer_layout" => match val.to_ascii_lowercase().as_str() {
-                    "dial" | "classic" | "verbose" => cfg.speedometer_layout = SpeedoLayout::Dial,
-                    "forza" => cfg.speedometer_layout = SpeedoLayout::Forza,
-                    "nfs" | "needforspeed" | "street" => cfg.speedometer_layout = SpeedoLayout::Nfs,
-                    "man6" | "box" => cfg.speedometer_layout = SpeedoLayout::Man6,
-                    "gear" | "gear_only" | "minimal" => cfg.speedometer_layout = SpeedoLayout::Gear,
-                    "off" | "none" | "hidden" => cfg.speedometer_layout = SpeedoLayout::Off,
-                    _ => {}
-                },
+                "speedometer_layout" => {
+                    if let Some(l) = SpeedoLayout::parse(val) {
+                        cfg.speedometer_layout = l;
+                    }
+                }
+                "speedometer_layout_bike" | "speedo_layout_bike" | "bike_layout" => {
+                    if matches!(val.trim().to_ascii_lowercase().as_str(), "same" | "auto") {
+                        cfg.speedometer_layout_bike = None;
+                    } else if let Some(l) = SpeedoLayout::parse(val) {
+                        cfg.speedometer_layout_bike = Some(l);
+                    }
+                }
                 "dial_color_low" => {
                     if let Some(c) = parse_hex_color(val) {
                         cfg.dial_colors.low = c;
@@ -1594,6 +1640,12 @@ impl Config {
                 cfg.speedometer_layout.as_ini().to_owned(),
             ),
             (
+                "speedometer_layout_bike",
+                cfg.speedometer_layout_bike
+                    .map_or("same", SpeedoLayout::as_ini)
+                    .to_owned(),
+            ),
+            (
                 "speedometer_scale",
                 settings_file::num(cfg.speedometer_scale, 2),
             ),
@@ -2086,6 +2138,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer_boost_all: false,
         speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
         speedometer_layout: SpeedoLayout::Dial,
+        speedometer_layout_bike: None,
         speedometer_scale: 1.0,
         speedometer_opacity: 0.80,
         speedometer_x: 98.0,

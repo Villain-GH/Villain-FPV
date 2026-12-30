@@ -115,6 +115,40 @@ pub fn set_enabled(on: bool) {
 }
 
 #[cfg(any(windows, test))]
+/// One log line saying what differs from the expected 1.0.2.1 bytes: the hash and first bytes of the
+/// view update routine, and the first differing offset of the call window with the live bytes there.
+fn describe_mismatch(update: &[u8], window: &[u8]) -> String {
+    let head: Vec<String> = update.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let update_part = format!(
+        "update hash {:#x} (expected {UPDATE_HASH:#x}) head {}{}",
+        fnv1a(update),
+        head.join(" "),
+        if crate::is_foreign_detour(update) {
+            " (a detour)"
+        } else {
+            ""
+        }
+    );
+    let window_part = match window
+        .iter()
+        .zip(WINDOW_BYTES.iter())
+        .position(|(a, b)| a != b)
+    {
+        Some(i) => {
+            let end = (i + 8).min(window.len());
+            let live: Vec<String> = window[i..end].iter().map(|b| format!("{b:02x}")).collect();
+            format!(
+                "window differs at +{:#x} (live {}, expected {:02x})",
+                WINDOW + i,
+                live.join(" "),
+                WINDOW_BYTES[i]
+            )
+        }
+        None => "window matches".to_owned(),
+    };
+    format!("first-person: {update_part}; {window_part}")
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
@@ -427,6 +461,7 @@ pub fn install(base: usize) -> bool {
 
     if fnv1a(&update_bytes) != UPDATE_HASH || window_bytes != WINDOW_BYTES {
         crate::log("first-person: bytes at +0x42242de differ (different build?); skipped");
+        crate::log(&describe_mismatch(&update_bytes, &window_bytes));
         return false;
     }
 
@@ -463,6 +498,18 @@ pub fn install(base: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatch_line_names_the_first_differing_window_byte_and_flags_a_detour() {
+        let update = [0xE9u8; 16];
+        let mut window = WINDOW_BYTES;
+        assert!(describe_mismatch(&update, &window).contains("window matches"));
+        assert!(describe_mismatch(&update, &window).contains("(a detour)"));
+        window[3] ^= 0xFF;
+        let line = describe_mismatch(&[0x41u8; 16], &window);
+        assert!(line.contains(&format!("window differs at +{:#x}", WINDOW + 3)));
+        assert!(!line.contains("(a detour)"));
+    }
 
     fn base_seen(state: i32) -> Seen {
         Seen {

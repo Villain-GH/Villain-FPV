@@ -35,7 +35,10 @@ pub fn start(base: usize) -> Result<(), String> {
     if base == 0 {
         return Err("null base".into());
     }
-    if crate::read_mem::<[u8; 8]>(base + GAME_CHECK_RVA) != Some(GAME_CHECK_BYTES) {
+    // Build fingerprint only. The transmission hook patches this same routine entry first on
+    // Windows, so accept our own (or another mod's) detour as well as the stock prologue; the
+    // transmission install does the exact byte check before it hooks.
+    if !crate::call_site_ok(base, GAME_CHECK_RVA, &GAME_CHECK_BYTES) {
         crate::log("phone_focus: 1.0.2.1 prologue mismatch (disabled)");
         return Err("prologue mismatch".into());
     }

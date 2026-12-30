@@ -16,7 +16,10 @@ use crate::win::hook::{alloc_near, patch_rel32_atomic, seal_near_rx};
 
 const UPDATE: usize = 0x422_40e0;
 const UPDATE_LEN: usize = 0x203;
-const UPDATE_HASH: u64 = 0xb5b1_3a60_09fe_439d;
+/// FNV-1a of the stock update with the displacement of each retargetable call zeroed (`update_hash`).
+const UPDATE_HASH: u64 = 0xb5e9_344c_32fd_7662;
+/// FNV-1a of the stock update as it is in the image, nothing retargeted.
+const UPDATE_HASH_UNTOUCHED: u64 = 0xb5b1_3a60_09fe_439d;
 
 const WINDOW: usize = 0x422_42b4;
 const CALL: usize = 0x2a;
@@ -32,6 +35,22 @@ const WINDOW_BYTES: [u8; 0x2f] = [
     0x48, 0x89, 0xda, // mov rdx, rbx
     0xe8, 0xbd, 0x86, 0xf2, 0xfb, // call +0x14c9a0
 ];
+
+// UNDO-NOTE (2026-12-30, added for a Windows tester on loader v1.0.0 whose First Person switch was gone):
+// that loader's own first person hook (`first_person` in its Native engine, installed whatever the
+// setting) points the call before the toggle query (+0x42242ba, window offset 6) at its code, and with
+// its title prompt option also the camera prompt registration call (+0x422426f). Both stay `E8`, only the
+// displacement changes, which broke the exact hash and window compare below and skipped our hook. These
+// two displacements are now ignored; every other byte must still match. To undo: compare `update`
+// against `UPDATE_HASH_UNTOUCHED` and `window` against `WINDOW_BYTES` directly again and drop
+// `RETARGETABLE`, `masked_update`, `masked_window` and their tests.
+/// The camera prompt registration call in the view update (`E8`).
+const REGISTER_CALL: usize = 0x422_426f;
+/// Offset in the window of the call before the toggle query (`E8`).
+const PRE_TOGGLE: usize = 6;
+/// Offsets, from the update's start, of the calls another loader may retarget (same opcode, other
+/// displacement).
+const RETARGETABLE: [usize; 2] = [REGISTER_CALL - UPDATE, WINDOW + PRE_TOGGLE - UPDATE];
 
 const PRESSED: usize = 0x14_c9a0;
 const PRESSED_HEAD: [u8; 8] = [0x85, 0xc9, 0x74, 0x27, 0x89, 0xc8, 0x45, 0x31];
@@ -124,7 +143,7 @@ fn describe_mismatch(update: &[u8], window: &[u8]) -> String {
     let head: Vec<String> = update.iter().take(8).map(|b| format!("{b:02x}")).collect();
     let update_part = format!(
         "update hash {:#x} (expected {UPDATE_HASH:#x}) head {}{}",
-        fnv1a(update),
+        update_hash(update),
         head.join(" "),
         if crate::is_foreign_detour(update) {
             " (a detour)"
@@ -132,9 +151,9 @@ fn describe_mismatch(update: &[u8], window: &[u8]) -> String {
             ""
         }
     );
-    let window_part = match window
+    let window_part = match masked_window(window)
         .iter()
-        .zip(WINDOW_BYTES.iter())
+        .zip(masked_window(&WINDOW_BYTES).iter())
         .position(|(a, b)| a != b)
     {
         Some(i) => {
@@ -150,6 +169,45 @@ fn describe_mismatch(update: &[u8], window: &[u8]) -> String {
         None => "window matches".to_owned(),
     };
     format!("first-person: {update_part}; {window_part}")
+}
+
+/// `bytes` with the displacement of the `E8` call at `at` zeroed; unchanged where there is no `E8` there.
+fn without_displacement(bytes: &mut [u8], at: usize) {
+    if bytes.get(at) == Some(&0xe8)
+        && let Some(displacement) = bytes.get_mut(at + 1..at + 5)
+    {
+        displacement.fill(0);
+    }
+}
+
+/// The view update as read, with the displacements of the calls another loader may retarget zeroed.
+fn masked_update(update: &[u8]) -> Vec<u8> {
+    let mut masked = update.to_vec();
+    for at in RETARGETABLE {
+        without_displacement(&mut masked, at);
+    }
+    masked
+}
+
+fn update_hash(update: &[u8]) -> u64 {
+    fnv1a(&masked_update(update))
+}
+
+/// The call window as read, with the displacement of the call before the toggle query zeroed.
+fn masked_window(window: &[u8]) -> Vec<u8> {
+    let mut masked = window.to_vec();
+    without_displacement(&mut masked, PRE_TOGGLE);
+    masked
+}
+
+/// The window is stock but, at most, for where another loader aimed the call before the toggle query.
+fn window_is_stock(window: &[u8]) -> bool {
+    masked_window(window) == masked_window(&WINDOW_BYTES)
+}
+
+/// The same for the bytes before our call (the toggle query).
+fn window_before_call_is_stock(window: &[u8]) -> bool {
+    masked_window(window)[..CALL] == masked_window(&WINDOW_BYTES)[..CALL]
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -450,7 +508,7 @@ pub fn install(base: usize) -> bool {
         return false;
     };
 
-    if window_bytes[..CALL] == WINDOW_BYTES[..CALL]
+    if window_before_call_is_stock(&window_bytes)
         && window_bytes[CALL] == 0xE8
         && window_bytes[CALL..] != WINDOW_BYTES[CALL..]
     {
@@ -462,10 +520,16 @@ pub fn install(base: usize) -> bool {
         return false;
     }
 
-    if fnv1a(&update_bytes) != UPDATE_HASH || window_bytes != WINDOW_BYTES {
+    if update_hash(&update_bytes) != UPDATE_HASH || !window_is_stock(&window_bytes) {
         crate::log("first-person: bytes at +0x42242de differ (different build?); skipped");
         crate::log(&describe_mismatch(&update_bytes, &window_bytes));
         return false;
+    }
+
+    if fnv1a(&update_bytes) != UPDATE_HASH_UNTOUCHED || window_bytes != WINDOW_BYTES {
+        crate::log(
+            "first-person: another loader's hook sits on a call in the view update (+0x42242ba or +0x422426f); hooking the toggle query beside it",
+        );
     }
 
     let Some(pressed_head) = crate::read_mem::<[u8; 8]>(base + PRESSED) else {
@@ -512,6 +576,74 @@ mod tests {
         let line = describe_mismatch(&[0x41u8; 16], &window);
         assert!(line.contains(&format!("window differs at +{:#x}", WINDOW + 3)));
         assert!(!line.contains("(a detour)"));
+    }
+
+    /// A stand-in for the stock update: `E8` at both retargetable calls, other bytes arbitrary.
+    fn update_with_calls() -> Vec<u8> {
+        let mut update: Vec<u8> = (0..UPDATE_LEN).map(|i| (i % 251) as u8).collect();
+        for at in RETARGETABLE {
+            update[at] = 0xe8;
+        }
+        update
+    }
+
+    #[test]
+    fn retargetable_calls_are_inside_the_update_and_the_window_call_is_e8() {
+        assert_eq!(RETARGETABLE, [0x18f, 0x1da]);
+        assert!(RETARGETABLE.iter().all(|&at| at + 5 <= UPDATE_LEN));
+        assert_eq!(WINDOW_BYTES[PRE_TOGGLE], 0xe8);
+        // our own call (the toggle query) is not one of them
+        assert!(!RETARGETABLE.contains(&(WINDOW + CALL - UPDATE)));
+    }
+
+    #[test]
+    fn another_loaders_retargeted_calls_leave_the_hash_and_window_unchanged() {
+        let stock = update_with_calls();
+        let mut hooked = stock.clone();
+        for at in RETARGETABLE {
+            hooked[at + 1..at + 5].copy_from_slice(&[0x10, 0x20, 0x30, 0x40]);
+        }
+        assert_eq!(update_hash(&hooked), update_hash(&stock));
+        assert_ne!(fnv1a(&hooked), fnv1a(&stock));
+
+        let mut window = WINDOW_BYTES;
+        window[PRE_TOGGLE + 1..PRE_TOGGLE + 5].copy_from_slice(&[0x10, 0x20, 0x30, 0x40]);
+        assert!(window_is_stock(&window));
+        assert!(window_before_call_is_stock(&window));
+    }
+
+    #[test]
+    fn any_other_change_still_fails_the_hash_and_the_window() {
+        let stock = update_with_calls();
+        let want = update_hash(&stock);
+
+        let mut other_byte = stock.clone();
+        other_byte[0x50] ^= 1;
+        assert_ne!(update_hash(&other_byte), want);
+
+        // a jump or an indirect call in place of the `E8` is not a retargeted call
+        for opcode in [0xe9, 0xff] {
+            for at in RETARGETABLE {
+                let mut other_opcode = stock.clone();
+                other_opcode[at] = opcode;
+                other_opcode[at + 1..at + 5].copy_from_slice(&[1, 2, 3, 4]);
+                assert_ne!(update_hash(&other_opcode), want);
+            }
+            let mut window = WINDOW_BYTES;
+            window[PRE_TOGGLE] = opcode;
+            assert!(!window_is_stock(&window));
+        }
+
+        let mut before = WINDOW_BYTES;
+        before[3] ^= 0xff;
+        assert!(!window_is_stock(&before));
+        assert!(!window_before_call_is_stock(&before));
+
+        // our own call is compared exactly
+        let mut ours = WINDOW_BYTES;
+        ours[CALL + 1] ^= 0xff;
+        assert!(!window_is_stock(&ours));
+        assert!(window_before_call_is_stock(&ours));
     }
 
     fn base_seen(state: i32) -> Seen {

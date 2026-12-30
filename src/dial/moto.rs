@@ -61,42 +61,42 @@ pub(super) fn face(
 // ---- Colours ----
 
 /// A colour of the player's choosing, else the panel's own.
-fn panel_colour(dial: &Dial, default: Rgb) -> Rgb {
+pub(super) fn panel_colour(dial: &Dial, default: Rgb) -> Rgb {
     rgb_or(dial.colors.panel, default)
 }
 
-fn text_colour(dial: &Dial, default: Rgb) -> Rgb {
+pub(super) fn text_colour(dial: &Dial, default: Rgb) -> Rgb {
     rgb_or(dial.colors.text, default)
 }
 
 /// The big readout: the colour picked for the needle.
-fn readout_colour(dial: &Dial) -> Rgb {
+pub(super) fn readout_colour(dial: &Dial) -> Rgb {
     rgb_or(dial.colors.needle, WHITE)
 }
 
 /// A clock's face: the panel colour a shade darker when it is the player's.
-fn face_colour(dial: &Dial) -> Rgb {
+pub(super) fn face_colour(dial: &Dial, default: Rgb) -> Rgb {
     match dial.colors.panel {
-        Some(_) => mix(panel_colour(dial, CLOCK_FACE), [0.0; 3], 0.35),
-        None => CLOCK_FACE,
+        Some(_) => mix(panel_colour(dial, default), [0.0; 3], 0.35),
+        None => default,
     }
 }
 
-/// The light and the dark end of a bezel: steel, or the trim colour.
-fn bezel(dial: &Dial) -> (Rgb, Rgb) {
+/// The light and the dark end of a bezel: `default`, or the trim colour.
+pub(super) fn bezel(dial: &Dial, default: (Rgb, Rgb)) -> (Rgb, Rgb) {
     match dial.colors.trim {
         Some(_) => {
             let trim = rgb_or(dial.colors.trim, CHROME_HI);
             (mix(trim, WHITE, 0.35), mix(trim, [0.0; 3], 0.70))
         }
-        None => (CHROME_HI, CHROME_LO),
+        None => default,
     }
 }
 
 /// A tick's colour at fraction `f` of a scale whose `band` is red: the redline colour in the band,
 /// the mid colour just before it, the low colour elsewhere.
-fn tick_colour(dial: &Dial, band: Option<(u16, u16)>, f: f32) -> Rgb {
-    let low = rgb_or(dial.colors.low, CREAM);
+fn tick_colour(dial: &Dial, ink: Rgb, band: Option<(u16, u16)>, f: f32) -> Rgb {
+    let low = rgb_or(dial.colors.low, ink);
     let Some((from, to)) = band else { return low };
     let (from, to) = (f32::from(from) / 1000.0, f32::from(to) / 1000.0);
     if (from..=to).contains(&f) {
@@ -312,28 +312,59 @@ const CLOCK_R: f32 = 64.0;
 const CLOCK_Y: f32 = 68.0;
 const CLOCK_X: [f32; 2] = [68.0, 204.0];
 
-const CREAM: Rgb = [0.94, 0.91, 0.80];
-const CHROME_HI: Rgb = [0.66, 0.67, 0.71];
-const CHROME_LO: Rgb = [0.13, 0.14, 0.16];
-const CLOCK_FACE: Rgb = [0.012, 0.013, 0.018];
+pub(super) const CREAM: Rgb = [0.94, 0.91, 0.80];
+pub(super) const CHROME_HI: Rgb = [0.66, 0.67, 0.71];
+pub(super) const CHROME_LO: Rgb = [0.13, 0.14, 0.16];
+pub(super) const CLOCK_FACE: Rgb = [0.012, 0.013, 0.018];
 const CLOCK_RING: Rgb = [0.035, 0.035, 0.04];
-const AMBER_NEEDLE: Rgb = [1.0, 0.50, 0.12];
-const TACH_RED: Rgb = [0.93, 0.22, 0.20];
+pub(super) const AMBER_NEEDLE: Rgb = [1.0, 0.50, 0.12];
+pub(super) const TACH_RED: Rgb = [0.93, 0.22, 0.20];
+
+/// The colours a clock draws with before the player picks any.
+pub(super) struct Look {
+    /// Ticks and numbers.
+    pub(super) ink: Rgb,
+    pub(super) face: Rgb,
+    pub(super) needle: Rgb,
+    /// The light and the dark end of the bezel.
+    pub(super) bezel: (Rgb, Rgb),
+    /// Four screws in the bezel.
+    pub(super) screws: bool,
+}
+
+pub(super) const RETRO_LOOK: Look = Look {
+    ink: CREAM,
+    face: CLOCK_FACE,
+    needle: AMBER_NEEDLE,
+    bezel: (CHROME_HI, CHROME_LO),
+    screws: false,
+};
+
+/// A stretch of a clock's scale drawn as an arc inside its ticks, as on an airspeed indicator.
+pub(super) struct Arc {
+    /// From and to, in thousandths of the scale.
+    pub(super) span: (u16, u16),
+    /// From and to, as fractions of the face's radius.
+    pub(super) radii: (f32, f32),
+    pub(super) colour: Rgb,
+}
 
 /// What one clock shows.
-struct Clock<'a> {
-    scale: Scale,
+pub(super) struct Clock<'a> {
+    pub(super) scale: Scale,
     /// The needle, in thousandths of the scale.
-    needle: u16,
+    pub(super) needle: u16,
     /// Whether the clock has a reading: a clock without one is drawn dim, its needle at rest.
-    live: bool,
+    pub(super) live: bool,
     /// A stretch of the scale drawn red, in thousandths, from and to.
-    band: Option<(u16, u16)>,
+    pub(super) band: Option<(u16, u16)>,
     /// What stands at each major tick in place of its number.
-    labels: Option<&'a [&'a str]>,
-    caption: &'a str,
+    pub(super) labels: Option<&'a [&'a str]>,
+    pub(super) caption: &'a str,
     /// The needle's colour, where the player has picked one.
-    needle_colour: Option<[u8; 3]>,
+    pub(super) needle_colour: Option<[u8; 3]>,
+    pub(super) look: &'a Look,
+    pub(super) arcs: &'a [Arc],
 }
 
 fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
@@ -354,6 +385,8 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         labels: None,
         caption: dial.unit,
         needle_colour: dial.colors.needle,
+        look: &RETRO_LOOK,
+        arcs: &[],
     };
     let tach = Clock {
         scale: dial.scale,
@@ -367,6 +400,8 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             "RPM"
         },
         needle_colour: dial.colors.needle,
+        look: &RETRO_LOOK,
+        arcs: &[],
     };
     let (left, right) = (at(CLOCK_X[0], CLOCK_Y), at(CLOCK_X[1], CLOCK_Y));
     clock(c, left, radius, &speed, dial, layer);
@@ -419,7 +454,7 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         g0,
         g1,
         0.08 * radius,
-        mix(gear_col, face_colour(dial), 0.84),
+        mix(gear_col, face_colour(dial, CLOCK_FACE), 0.84),
         1.0,
         None,
     );
@@ -434,12 +469,20 @@ fn retro(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     );
 }
 
-fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &Dial, layer: Layer) {
+pub(super) fn clock(
+    c: &mut Canvas,
+    centre: (f32, f32),
+    radius: f32,
+    spec: &Clock,
+    dial: &Dial,
+    layer: Layer,
+) {
     let u = radius / RADIUS;
     let live = if spec.live { 1.0 } else { 0.35 };
-    let (bezel_hi, bezel_lo) = bezel(dial);
-    let face = face_colour(dial);
-    let text = text_colour(dial, CREAM);
+    let look = spec.look;
+    let (bezel_hi, bezel_lo) = bezel(dial, look.bezel);
+    let face = face_colour(dial, look.face);
+    let text = text_colour(dial, look.ink);
     let face_r = radius * 0.90;
     let top = f32::from(spec.scale.top.max(1));
     let step = f32::from(spec.scale.step.max(1));
@@ -483,9 +526,44 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
             );
         }
 
+        for arc in spec.arcs {
+            let (from, to) = (
+                f32::from(arc.span.0) / 1000.0,
+                f32::from(arc.span.1) / 1000.0,
+            );
+            let (inner, outer) = (face_r * arc.radii.0, face_r * arc.radii.1);
+            c.ring(
+                centre,
+                inner - 1.0,
+                outer + 1.0,
+                None,
+                |c, x, y, dx, dy, r| {
+                    let f = along_sweep(dx, dy, START, SWEEP);
+                    if (from..=to).contains(&f) {
+                        let cover = smooth(inner - 0.75, inner + 0.75, r)
+                            * (1.0 - smooth(outer - 0.75, outer + 0.75, r));
+                        c.over(x, y, arc.colour, cover * live);
+                    }
+                },
+            );
+        }
+        if look.screws {
+            for corner in 0..4 {
+                let a = std::f32::consts::FRAC_PI_4 + corner as f32 * std::f32::consts::FRAC_PI_2;
+                let at = (
+                    centre.0 + a.cos() * radius * 0.965,
+                    centre.1 + a.sin() * radius * 0.965,
+                );
+                let screw = radius * 0.028;
+                c.disc(at, screw, |c, x, y, _, _, r| {
+                    c.over(x, y, mix(bezel_hi, [0.0; 3], 0.55), inside(r, screw));
+                });
+            }
+        }
+
         let tick = |c: &mut Canvas, f: f32, major: bool| {
             let a = angle(f);
-            let tick = tick_colour(dial, spec.band, f);
+            let tick = tick_colour(dial, look.ink, spec.band, f);
             let (length, half) = if major {
                 (0.15 * radius, 0.024 * radius)
             } else {
@@ -553,7 +631,7 @@ fn clock(c: &mut Canvas, centre: (f32, f32), radius: f32, spec: &Clock, dial: &D
         });
         return;
     }
-    let needle_col = rgb_or(spec.needle_colour, AMBER_NEEDLE);
+    let needle_col = rgb_or(spec.needle_colour, look.needle);
     let a = angle(f32::from(spec.needle.min(1000)) / 1000.0);
     let (from, to) = (-radius * 0.18, face_r * 0.90);
     c.strip(
@@ -595,7 +673,7 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
     let at = |x: f32, y: f32| (o.0 + x * unit, o.1 + y * unit);
     let clock_at = |(x, y, r): (f32, f32, f32)| (at(x, y), r * unit);
     if layer == Layer::Back {
-        let (hi, lo) = bezel(dial);
+        let (hi, lo) = bezel(dial, (CHROME_HI, CHROME_LO));
         c.rrect(
             at(0.0, 0.0),
             at(TRUCK_W, TRUCK_H),
@@ -628,6 +706,8 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
         labels: None,
         caption: "",
         needle_colour: dial.colors.needle,
+        look: &RETRO_LOOK,
+        arcs: &[],
     };
     let tach = Clock {
         scale: dial.scale,
@@ -641,6 +721,8 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             "RPM"
         },
         needle_colour: dial.colors.needle,
+        look: &RETRO_LOOK,
+        arcs: &[],
     };
     let tank = dial
         .gauges
@@ -663,6 +745,8 @@ fn truck(c: &mut Canvas, o: (f32, f32), unit: f32, dial: &Dial, layer: Layer) {
             "FUEL"
         },
         needle_colour: dial.colors.fuel,
+        look: &RETRO_LOOK,
+        arcs: &[],
     };
     let (big, r_big) = clock_at(TRUCK_BIG);
     clock(c, big, r_big, &speed, dial, layer);

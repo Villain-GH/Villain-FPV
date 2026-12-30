@@ -6425,7 +6425,7 @@ fn item_description(id: ItemId) -> &'static str {
         ResetWheel => "Resets all wheel axes, buttons, H-shifter gates, and FFB to defaults.",
         // HUD
         SpeedoLayout => {
-            "Cycles speedometer style: Dial, Forza, NFS, Sport TFT, Retro Clocks, Man6, Gear, or Off."
+            "The speedometer style. Cycle through them all, or set one for each type of vehicle on the STYLES tab."
         }
         SpeedoLayoutVehicle => {
             "Gives the vehicle you are in its own style, remembered by model. Default uses the style for its type, or the main one."

@@ -14,6 +14,7 @@ pub(crate) mod font;
 mod forza;
 mod moto;
 mod nfs;
+mod solo;
 
 pub use drums::Odometer;
 
@@ -50,6 +51,33 @@ pub enum Style {
     Sport,
     Retro,
     Truck,
+    Cruiser,
+    Marine,
+    Aviation,
+    Tape,
+}
+
+impl Style {
+    /// The panel styles the `moto` and `solo` modules draw, as against the round dials.
+    fn is_panel(self) -> bool {
+        !matches!(self, Self::Classic | Self::Forza | Self::Nfs)
+    }
+
+    /// How a panel's design units scale to the dial's.
+    fn panel_scale(self) -> f32 {
+        match self {
+            Self::Cruiser | Self::Marine | Self::Aviation | Self::Tape => solo::SCALE,
+            _ => moto::SCALE,
+        }
+    }
+
+    /// A panel's size in its design units.
+    fn panel_size(self) -> (f32, f32) {
+        match self {
+            Self::Cruiser | Self::Marine | Self::Aviation | Self::Tape => solo::logical(self),
+            _ => moto::logical(self),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,27 +628,27 @@ impl Painter {
     pub fn render(&mut self, style: Style, dial: &Dial, k: f32) -> (&[u8], u32, u32) {
         let k = k.clamp(0.4, 3.0);
         let pad = 6.0;
-        let (panel_w, panel_h) = match style {
-            Style::Sport | Style::Retro | Style::Truck => {
-                let (w, h) = moto::logical(style);
-                (w * ZOOM * moto::SCALE, h * ZOOM * moto::SCALE)
-            }
-            _ => (dial.width() as f32, HEIGHT as f32),
+        let (panel_w, panel_h) = if style.is_panel() {
+            let (w, h) = style.panel_size();
+            let scale = style.panel_scale();
+            (w * ZOOM * scale, h * ZOOM * scale)
+        } else {
+            (dial.width() as f32, HEIGHT as f32)
         };
         let w = ((panel_w + pad * 2.0) * k).ceil().max(8.0) as u32;
         let h = ((panel_h + pad * 2.0) * k).ceil().max(8.0) as u32;
         let unit = k * ZOOM;
         let paint = |rgba: &mut [u8], marks: &mut Marks, layer: Layer| {
             let mut c = Canvas::new(rgba, w as i32, h as i32);
-            if matches!(style, Style::Sport | Style::Retro | Style::Truck) {
-                moto::face(
-                    &mut c,
-                    (pad * k, pad * k),
-                    unit * moto::SCALE,
-                    dial,
-                    layer,
-                    style,
-                );
+            if style.is_panel() {
+                let origin = (pad * k, pad * k);
+                let unit = unit * style.panel_scale();
+                match style {
+                    Style::Cruiser | Style::Marine | Style::Aviation | Style::Tape => {
+                        solo::face(&mut c, origin, unit, dial, layer, style);
+                    }
+                    _ => moto::face(&mut c, origin, unit, dial, layer, style),
+                }
                 return;
             }
             let dial_x = dial.width() as f32 / ZOOM - SIZE;
@@ -639,7 +667,7 @@ impl Painter {
                 Style::Classic => face_classic(&mut c, centre, unit, dial, layer),
                 Style::Forza => forza::face(&mut c, centre, unit, dial, layer, marks),
                 Style::Nfs => nfs::face(&mut c, centre, unit, dial, layer, marks),
-                Style::Sport | Style::Retro | Style::Truck => {}
+                _ => {}
             }
         };
         let fixed = fixed_parts(dial);
@@ -667,6 +695,9 @@ impl Painter {
 pub fn face_bottom(style: Style, k: f32) -> f32 {
     let k = k.clamp(0.4, 3.0);
     let units = match style {
+        Style::Cruiser | Style::Marine | Style::Aviation | Style::Tape => {
+            solo::face_bottom(style) * solo::SCALE
+        }
         Style::Sport | Style::Retro | Style::Truck => moto::face_bottom(style) * moto::SCALE,
         _ => SIZE,
     };
@@ -1090,6 +1121,10 @@ mod tests {
             Style::Sport,
             Style::Retro,
             Style::Truck,
+            Style::Cruiser,
+            Style::Marine,
+            Style::Aviation,
+            Style::Tape,
         ] {
             let (rgba, w, h) = render_rgba(style, &d, 1.0);
             assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4);

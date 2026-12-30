@@ -115,6 +115,9 @@ pub fn set_enabled(on: bool) {
 }
 
 #[cfg(any(windows, test))]
+// UNDO-NOTE (2026-12-29, commit cab15cb, added unprompted from a Windows tester log; owner kept it):
+// `describe_mismatch`, its call in `install` and its unit test only write a log line. Delete all three
+// (or `git revert cab15cb`) to undo; nothing else depends on them.
 /// One log line saying what differs from the expected 1.0.2.1 bytes: the hash and first bytes of the
 /// view update routine, and the first differing offset of the call window with the live bytes there.
 fn describe_mismatch(update: &[u8], window: &[u8]) -> String {

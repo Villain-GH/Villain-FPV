@@ -697,6 +697,9 @@ fn find_vehicle_slots(
     let mut garage_target: Option<SlotTarget> = None;
     let mut pool_target: Option<SlotTarget> = None;
     let mut personal_target: Option<SlotTarget> = None;
+    // UNDO-NOTE (2026-12-29, commit 1d1a3f1, added unprompted while diagnosing "no free garage space"
+    // on a Comet S2; owner kept it): this log line and the per-slot line below only write to the log.
+    // Delete both to undo; behaviour is unchanged.
     crate::log(&format!(
         "register_vehicle: slot query item={veh_item:#x} found={found} count={}",
         slots.count

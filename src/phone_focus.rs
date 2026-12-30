@@ -35,6 +35,10 @@ pub fn start(base: usize) -> Result<(), String> {
     if base == 0 {
         return Err("null base".into());
     }
+    // UNDO-NOTE (2026-12-29, commit 7782ef6, added unprompted from a Windows tester log; owner kept it):
+    // this check used to be the exact-bytes read
+    //   `crate::read_mem::<[u8; 8]>(base + GAME_CHECK_RVA) != Some(GAME_CHECK_BYTES)`
+    // which made phone focus switch itself off on Windows. To undo: restore that line or `git revert 7782ef6`.
     // Build fingerprint only. The transmission hook patches this same routine entry first on
     // Windows, so accept our own (or another mod's) detour as well as the stock prologue; the
     // transmission install does the exact byte check before it hooks.
@@ -47,6 +51,8 @@ pub fn start(base: usize) -> Result<(), String> {
     }
     let copies = COPIES.map(|at| base + at);
     let watch = move || {
+        // UNDO-NOTE (2026-12-29, beta.6, diagnostic for the collectible-card focus question): the `seen`
+        // list and the "pushed ... m" log below only record values; deleting them changes no behaviour.
         // Each distinct original distance (0.01 m steps) is logged once, so a held card's or
         // other prop's real focus distance can be read from the log; capped to keep it short.
         let mut seen: Vec<i32> = Vec::with_capacity(32);

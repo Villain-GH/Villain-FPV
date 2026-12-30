@@ -393,6 +393,9 @@ pub struct Config {
     pub speedometer: SpeedoUnits,
     pub speedometer_boat_knots: bool,
     pub speedometer_lamps: bool,
+    pub speedometer_boost: bool,
+    pub speedometer_boost_psi: f32,
+    pub speedometer_boost_all: bool,
     pub speedometer_popup_avoid: SpeedoPopupMode,
     pub speedometer_layout: SpeedoLayout,
     pub speedometer_scale: f32,
@@ -508,6 +511,9 @@ impl Default for Config {
             speedometer: SpeedoUnits::Mph,
             speedometer_boat_knots: false,
             speedometer_lamps: true,
+            speedometer_boost: true,
+            speedometer_boost_psi: 20.0,
+            speedometer_boost_all: false,
             speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
             speedometer_layout: SpeedoLayout::Dial,
             speedometer_scale: 1.0,
@@ -647,6 +653,26 @@ impl Config {
                 "speedometer_lamps" | "speedo_lamps" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.speedometer_lamps = b;
+                    }
+                }
+                "speedometer_boost" | "speedo_boost" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_boost = b;
+                    }
+                }
+                "speedometer_boost_all" | "boost_all_cars" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_boost_all = b;
+                    }
+                }
+                "speedometer_boost_psi" | "boost_full_psi" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.speedometer_boost_psi = v.clamp(
+                            crate::dial::boost::FULL_PSI_MIN,
+                            crate::dial::boost::FULL_PSI_MAX,
+                        );
                     }
                 }
                 "speedometer_popup_avoid" | "speedo_popup_avoid" => {
@@ -1550,6 +1576,15 @@ impl Config {
                 cfg.speedometer_boat_knots.to_string(),
             ),
             ("speedometer_lamps", cfg.speedometer_lamps.to_string()),
+            ("speedometer_boost", cfg.speedometer_boost.to_string()),
+            (
+                "speedometer_boost_psi",
+                settings_file::num(cfg.speedometer_boost_psi, 1),
+            ),
+            (
+                "speedometer_boost_all",
+                cfg.speedometer_boost_all.to_string(),
+            ),
             (
                 "speedometer_popup_avoid",
                 cfg.speedometer_popup_avoid.as_ini().to_owned(),
@@ -2046,6 +2081,9 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer: SpeedoUnits::Mph,
         speedometer_boat_knots: false,
         speedometer_lamps: true,
+        speedometer_boost: true,
+        speedometer_boost_psi: 20.0,
+        speedometer_boost_all: false,
         speedometer_popup_avoid: SpeedoPopupMode::MoveAway,
         speedometer_layout: SpeedoLayout::Dial,
         speedometer_scale: 1.0,

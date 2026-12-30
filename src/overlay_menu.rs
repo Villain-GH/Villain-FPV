@@ -750,6 +750,8 @@ enum ItemId {
     SpeedoUnits,
     SpeedoBoatKnots,
     SpeedoLamps,
+    SpeedoBoost,
+    SpeedoBoostAll,
     SpeedoPopupAvoid,
     SpeedoScale,
     SpeedoOpacity,
@@ -944,6 +946,8 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(SpeedoUnits),
             Item(SpeedoBoatKnots),
             Item(SpeedoLamps),
+            Item(SpeedoBoost),
+            Item(SpeedoBoostAll),
             Item(SpeedoPopupAvoid),
             Item(SpeedoScale),
             Item(SpeedoOpacity),
@@ -3340,6 +3344,17 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(|c| c.speedometer_lamps = !c.speedometer_lamps, false);
             cfg_dirty = true;
         }
+        SpeedoBoost => {
+            config::update_live(|c| c.speedometer_boost = !c.speedometer_boost, false);
+            cfg_dirty = true;
+        }
+        SpeedoBoostAll => {
+            config::update_live(
+                |c| c.speedometer_boost_all = !c.speedometer_boost_all,
+                false,
+            );
+            cfg_dirty = true;
+        }
         SpeedoPopupAvoid => {
             let step = if dir != 0 { dir } else { 1 };
             config::update_live(
@@ -3476,6 +3491,9 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                     c.speedometer = def.speedometer;
                     c.speedometer_boat_knots = def.speedometer_boat_knots;
                     c.speedometer_lamps = def.speedometer_lamps;
+                    c.speedometer_boost = def.speedometer_boost;
+                    c.speedometer_boost_psi = def.speedometer_boost_psi;
+                    c.speedometer_boost_all = def.speedometer_boost_all;
                     c.speedometer_popup_avoid = def.speedometer_popup_avoid;
                     c.speedometer_layout = def.speedometer_layout;
                     c.speedometer_scale = def.speedometer_scale;
@@ -4707,6 +4725,16 @@ fn build_rows(
                 "Indicator Lamps",
                 cfg.speedometer_lamps,
                 cfg.speedometer == config::SpeedoUnits::Off,
+            ),
+            SpeedoBoost => RowRender::toggle(
+                "Boost Gauge",
+                cfg.speedometer_boost,
+                cfg.speedometer == config::SpeedoUnits::Off,
+            ),
+            SpeedoBoostAll => RowRender::toggle(
+                "Boost Gauge On All Cars",
+                cfg.speedometer_boost_all,
+                cfg.speedometer == config::SpeedoUnits::Off || !cfg.speedometer_boost,
             ),
             SpeedoPopupAvoid => RowRender::item(
                 "Avoid HUD Popups",
@@ -6122,6 +6150,12 @@ fn item_description(id: ItemId) -> &'static str {
         }
         SpeedoLamps => {
             "Shows headlights, boat underglow/anchor, check engine, wheel slip & landing gear lamps."
+        }
+        SpeedoBoost => {
+            "Round turbo gauge beside the dial speedometers, read from the engine. Turbo cars only."
+        }
+        SpeedoBoostAll => {
+            "Shows the boost gauge in every car, not only those the game gives a turbo."
         }
         SpeedoPopupAvoid => {
             "Moves or hides the speedometer for phone cards, prompts, races, and hidden HUD."

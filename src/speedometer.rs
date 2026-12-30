@@ -47,6 +47,8 @@ struct Reading {
     in_watercraft: bool,
     nos: Option<f32>,
     fuel: Option<Tank>,
+    /// The game's turbo level, `-1.0` (vacuum) to `1.0` (full boost); `None` without a turbo.
+    boost: Option<f32>,
 }
 
 const DEMO: Reading = Reading {
@@ -67,6 +69,7 @@ const DEMO: Reading = Reading {
         level: 0.38,
         electric: false,
     }),
+    boost: Some(0.45),
 };
 
 /// The odometer as the Manual 6 layout draws it.
@@ -76,6 +79,13 @@ struct OdoStrip {
     w: u32,
     h: u32,
     shown: dial::Odometer,
+}
+
+struct BoostCache {
+    id: u32,
+    side: u32,
+    shown: dial::boost::Boost,
+    k_bits: u32,
 }
 
 struct CanvasCache {
@@ -91,6 +101,9 @@ struct State {
     units: SpeedoUnits,
     boat_knots: bool,
     lamps_enabled: bool,
+    boost_enabled: bool,
+    boost_psi: f32,
+    boost_all: bool,
     popup_avoid: SpeedoPopupMode,
     gps_route_hud: bool,
     layout: SpeedoLayout,
@@ -119,6 +132,8 @@ struct State {
     dodge_dy: f32,
     nos_seen: bool,
     canvas: Option<CanvasCache>,
+    boost_canvas: Option<BoostCache>,
+    boost_pixels: Vec<u8>,
     odo_strip: Option<OdoStrip>,
     painter: dial::Painter,
 }
@@ -127,6 +142,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     units: SpeedoUnits::Mph,
     boat_knots: false,
     lamps_enabled: true,
+    boost_enabled: true,
+    boost_psi: 20.0,
+    boost_all: false,
     popup_avoid: SpeedoPopupMode::MoveAway,
     gps_route_hud: true,
     layout: SpeedoLayout::Dial,
@@ -177,6 +195,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     dodge_dy: 0.0,
     nos_seen: false,
     canvas: None,
+    boost_canvas: None,
+    boost_pixels: Vec::new(),
     odo_strip: None,
     painter: dial::Painter::new(),
 });
@@ -186,6 +206,9 @@ pub fn apply_config(cfg: &Config) {
     s.units = cfg.speedometer;
     s.boat_knots = cfg.speedometer_boat_knots;
     s.lamps_enabled = cfg.speedometer_lamps;
+    s.boost_enabled = cfg.speedometer_boost;
+    s.boost_psi = cfg.speedometer_boost_psi;
+    s.boost_all = cfg.speedometer_boost_all;
     s.popup_avoid = cfg.speedometer_popup_avoid;
     s.gps_route_hud = cfg.gps_route_hud;
     s.layout = cfg.speedometer_layout;
@@ -453,6 +476,11 @@ impl State {
             in_watercraft: crate::drivecam::in_watercraft(base),
             nos: self.nos_seen.then_some(nos),
             fuel: crate::fuel::current(),
+            boost: if self.boost_enabled {
+                crate::hud_telemetry::boost_level(base, self.boost_all)
+            } else {
+                None
+            },
         })
     }
 }
@@ -1172,6 +1200,70 @@ fn draw_dial_canvas(
                 ov.ctx, c.id, x, y, c.w as f32, c.h as f32, 1.0, 1.0, 1.0, opacity,
             );
         }
+        let dial_rect = (x, y, c.w as f32);
+        draw_boost_gauge(ov, s, r, k, dial_rect, opacity);
+    }
+}
+
+/// The boost gauge beside the dial, on its left (on its right where the left is off screen),
+/// its bottom edge level with the dial's. `dial` is the dial canvas's `(x, y, width)`.
+fn draw_boost_gauge(
+    ov: &Overlay,
+    s: &mut State,
+    r: &Reading,
+    k: f32,
+    dial: (f32, f32, f32),
+    opacity: f32,
+) {
+    let Some(level) = r.boost.filter(|_| s.boost_enabled) else {
+        return;
+    };
+    let shown = dial::boost::Boost::from_level(level, s.boost_psi);
+    let k_bits = k.to_bits();
+    let side = dial::boost::side(k);
+    let needs_render = match s.boost_canvas.as_ref() {
+        Some(c) => c.shown != shown || c.k_bits != k_bits || c.side != side,
+        None => true,
+    };
+    if needs_render {
+        let mut pixels = std::mem::take(&mut s.boost_pixels);
+        dial::boost::render(&mut pixels, shown, k);
+        let recreate = s.boost_canvas.as_ref().is_none_or(|c| c.side != side);
+        let id = if recreate {
+            if let Some(old) = s.boost_canvas.take() {
+                unsafe { (ov.canvas_destroy)(ov.ctx, old.id) };
+            }
+            unsafe { (ov.canvas_create)(ov.ctx, side, side) }
+        } else {
+            s.boost_canvas.as_ref().map_or(0, |c| c.id)
+        };
+        let ok = id != 0
+            && unsafe { (ov.canvas_update)(ov.ctx, id, pixels.as_ptr(), pixels.len(), side * 4) }
+                != 0;
+        s.boost_pixels = pixels;
+        if !ok {
+            if id != 0 {
+                unsafe { (ov.canvas_destroy)(ov.ctx, id) };
+            }
+            s.boost_canvas = None;
+            return;
+        }
+        s.boost_canvas = Some(BoostCache {
+            id,
+            side,
+            shown,
+            k_bits,
+        });
+    }
+    let Some(c) = s.boost_canvas.as_ref() else {
+        return;
+    };
+    let w = side as f32;
+    let left = dial.0 - w;
+    let x = if left >= 0.0 { left } else { dial.0 + dial.2 };
+    let y = dial.1 + dial::boost::top_offset(k);
+    unsafe {
+        (ov.canvas_draw)(ov.ctx, c.id, x, y, w, w, 1.0, 1.0, 1.0, opacity);
     }
 }
 

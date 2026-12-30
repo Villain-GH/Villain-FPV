@@ -17,6 +17,7 @@
 //! crash-safe on the overlay render thread.
 
 use std::f32::consts::PI;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::config::SpeedoPopupMode;
 
@@ -255,6 +256,81 @@ fn current_vehicle(base: usize) -> Option<(usize, u32, u32)> {
     Some((veh, veh_handle, vt))
 }
 
+fn vehicle_kind(model_type: u32) -> VehicleKind {
+    match model_type {
+        1 | 5 | 6 => VehicleKind::Aircraft,
+        9..=11 => VehicleKind::Boat,
+        _ => VehicleKind::Road,
+    }
+}
+
+// ============================================================================
+// Turbo boost (read from the engine object; zero hooks, zero writes)
+// ============================================================================
+
+/// Powertrain component: engine count and the first engine's pointer (the fields the drivecam reads).
+const POWER_ENGINE_COUNT_OFF: usize = 0xEC;
+const POWER_ENGINES_OFF: usize = 0xF0;
+/// Engine object: its data, and the turbo level the game steps every update. The level runs from
+/// -1 (vacuum) to +1 (full boost) and is the `boost` of the game's torque function, which scales
+/// torque by `0.5 * boost + 0.5` between the two turbo torque changes below.
+const ENGINE_DATA_OFF: usize = 0x10;
+const ENGINE_BOOST_OFF: usize = 0x44;
+/// Engine data: torque change at full boost and with no boost (`fTurboTorqueIncrease`,
+/// `fTurboTorqueReduction`). Both are 0 on an engine without a turbo.
+const DATA_TURBO_INCREASE_OFF: usize = 0x50;
+const DATA_TURBO_REDUCTION_OFF: usize = 0x54;
+/// Any turbo torque change smaller than this counts as none.
+const TURBO_EPSILON: f32 = 1e-3;
+
+/// The engine has a turbo: the game gives it a torque change.
+pub fn has_turbo(increase: f32, reduction: f32) -> bool {
+    increase.is_finite()
+        && reduction.is_finite()
+        && (increase.abs() > TURBO_EPSILON || reduction.abs() > TURBO_EPSILON)
+}
+
+/// The game's turbo level kept to `-1.0..=1.0`; `None` for a value that cannot be one. (A little
+/// past the range is rounding; the game clamps the level to it every update.)
+pub fn boost_level_checked(level: f32) -> Option<f32> {
+    (level.is_finite() && (-1.5..=1.5).contains(&level)).then(|| level.clamp(-1.0, 1.0))
+}
+
+static BOOST_LOGGED_ENGINE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The player's turbo level, `-1.0` (vacuum) to `1.0` (full boost), read live from the engine.
+/// `None` on foot, in an aircraft or boat, or (unless `any_car`) in a car whose engine data has no
+/// turbo.
+pub fn boost_level(base: usize, any_car: bool) -> Option<f32> {
+    let (veh, handle, model_type) = current_vehicle(base)?;
+    if vehicle_kind(model_type) != VehicleKind::Road {
+        return None;
+    }
+    let power = comp_lookup(base, &VEH_COMPS, handle, VEH_COMP_POWERTRAIN)?;
+    if !owner_matches(power, veh) || read_at::<u32>(power + POWER_ENGINE_COUNT_OFF)? == 0 {
+        return None;
+    }
+    let engine = read_at::<usize>(power + POWER_ENGINES_OFF).filter(|&p| ptr_ok(p))?;
+    let data = read_at::<usize>(engine + ENGINE_DATA_OFF).filter(|&p| ptr_ok(p))?;
+    let increase = read_at::<f32>(data + DATA_TURBO_INCREASE_OFF)?;
+    let reduction = read_at::<f32>(data + DATA_TURBO_REDUCTION_OFF)?;
+    let level = read_at::<f32>(engine + ENGINE_BOOST_OFF)?;
+    if BOOST_LOGGED_ENGINE.swap(engine, Relaxed) != engine {
+        crate::log(&format!(
+            "boost gauge: engine {engine:#x} turbo torque +{increase:.3} / {reduction:.3}, level {level:.3} ({})",
+            if has_turbo(increase, reduction) {
+                "turbo"
+            } else {
+                "no turbo, gauge hidden"
+            }
+        ));
+    }
+    if !any_car && !has_turbo(increase, reduction) {
+        return None;
+    }
+    boost_level_checked(level)
+}
+
 // ============================================================================
 // 1. Vehicle Indicator Lamps (YetAnotherSimpleSpeedo, MIT)
 // ============================================================================
@@ -425,11 +501,7 @@ impl LampReader {
             self.reset_vehicle(veh);
         }
 
-        let kind = match vt {
-            1 | 5 | 6 => VehicleKind::Aircraft,
-            9..=11 => VehicleKind::Boat,
-            _ => VehicleKind::Road,
-        };
+        let kind = vehicle_kind(vt);
         let mut out = VehicleLamps {
             kind,
             ..VehicleLamps::default()
@@ -1579,6 +1651,39 @@ impl GpsRouteReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turbo_needs_a_torque_change() {
+        assert!(!has_turbo(0.0, 0.0));
+        assert!(!has_turbo(0.0004, -0.0004));
+        assert!(has_turbo(0.25, 0.0));
+        assert!(has_turbo(0.0, -0.1));
+        assert!(!has_turbo(f32::NAN, 0.5));
+        assert!(!has_turbo(0.5, f32::INFINITY));
+    }
+
+    #[test]
+    fn boost_level_is_kept_to_the_games_range() {
+        assert_eq!(boost_level_checked(-1.0), Some(-1.0));
+        assert_eq!(boost_level_checked(0.25), Some(0.25));
+        assert_eq!(boost_level_checked(1.0), Some(1.0));
+        // a little past the range clamps; far past or not a number is no reading
+        assert_eq!(boost_level_checked(1.2), Some(1.0));
+        assert_eq!(boost_level_checked(-1.2), Some(-1.0));
+        assert_eq!(boost_level_checked(7.0), None);
+        assert_eq!(boost_level_checked(f32::NAN), None);
+    }
+
+    #[test]
+    fn model_types_map_to_kinds() {
+        assert_eq!(vehicle_kind(1), VehicleKind::Aircraft);
+        assert_eq!(vehicle_kind(5), VehicleKind::Aircraft);
+        assert_eq!(vehicle_kind(6), VehicleKind::Aircraft);
+        assert_eq!(vehicle_kind(9), VehicleKind::Boat);
+        assert_eq!(vehicle_kind(11), VehicleKind::Boat);
+        assert_eq!(vehicle_kind(0), VehicleKind::Road);
+        assert_eq!(vehicle_kind(2), VehicleKind::Road);
+    }
 
     #[test]
     fn slip_debouncer_requires_30ms_and_holds_200ms() {

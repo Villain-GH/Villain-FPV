@@ -6,6 +6,7 @@
 //! - `Nfs` (`speedometer_layout = nfs`): Need for Speed-inspired segmented neon cyan/magenta/red
 //!   RPM blocks, glowing NOS bar, angled gear badge, and shift-light flash at redline.
 
+pub(crate) mod boost;
 pub(crate) mod drums;
 pub(crate) mod font;
 mod forza;

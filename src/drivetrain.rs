@@ -1,5 +1,5 @@
 //! Pure, testable drivetrain assists and driving feel controllers for Villain-FPV:
-//! - Smarter per-car redline & mechanical over-rev engine wear (NativeTransmission #70)
+//! - Smarter per-car redline & mechanical over-rev engine wear (NativeTransmission #70, limits from v0.9.1)
 //! - Launch Control (2-step staging + traction ramp)
 //! - Exhaust Pops (off-throttle overrun, upshift, and 2-step bursts)
 //! - Jake Brake (off-throttle diesel/truck engine braking + pulsed exhaust lift rumble)
@@ -266,7 +266,11 @@ const REDLINE_BASE_PER_SEC: f32 = 0.004;
 const UNLOADED_GRACE_SEC: f32 = 3.0;
 const LOADED_GRACE_SEC: f32 = 4.0;
 const OVERREV_GRACE_SEC: f32 = 0.35;
-const OVERREV_SHARE: f32 = 1.02;
+/// Over 122% of the nominal top RPM is true mechanical overspin; stock pulls reach about 120%
+/// (NativeTransmission v0.9.1, `kMechanicalOverRevShare`).
+const OVERREV_SHARE: f32 = 1.22;
+/// Throttle needed before sustained redline time counts (coasting and engine braking are safe).
+const REDLINE_MIN_THROTTLE: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SmartWearInput {
@@ -329,13 +333,13 @@ impl SmartWearState {
         let share = i.rpm / i.top_rpm;
         let decay = |t: &mut f32| *t = (*t - i.dt_sec * 2.0).max(0.0);
 
-        // Mechanical over-rev (> 102% of redline) always counts regardless of gear or gas.
+        // Mechanical over-rev (> 122% of redline) always counts regardless of gear or gas.
         if share > OVERREV_SHARE {
             self.overrev_sec += i.dt_sec;
             decay(&mut self.loaded_sec);
             decay(&mut self.unloaded_sec);
             if self.overrev_sec > OVERREV_GRACE_SEC {
-                let mult = (1.5 + (share - OVERREV_SHARE) * 10.0).clamp(1.5, 4.0);
+                let mult = (1.5 + (share - OVERREV_SHARE) * 5.0).clamp(1.5, 3.0);
                 return REDLINE_BASE_PER_SEC * i.scale * mult * i.dt_sec;
             }
             return 0.0;
@@ -343,7 +347,7 @@ impl SmartWearState {
         decay(&mut self.overrev_sec);
 
         let thresh = Self::redline_threshold(i.top_rpm);
-        let on_gas = i.gas >= 0.08;
+        let on_gas = i.gas >= REDLINE_MIN_THROTTLE;
         let unloaded = i.parked || i.clutch || i.gear == 0;
         let in_top_gear = i.top_gear > 0 && i.gear >= i.top_gear;
 
@@ -942,7 +946,7 @@ mod tests {
             }),
             0.0
         );
-        // Top gear highway cruising at redline (<= 102%) is exempt.
+        // Top gear highway cruising at redline is exempt.
         for _ in 0..10 {
             assert_eq!(st.tick(SmartWearInput { gear: 6, ..base }), 0.0);
         }
@@ -956,10 +960,23 @@ mod tests {
         }
         assert!(st.tick(base) > 0.0);
 
-        // Mechanical over-rev (> 102%) wears after 0.35s even off-throttle in top gear.
+        // A stock pull past the redline (104%, off-throttle, top gear) is not mechanical overspin.
+        st.reset();
+        let pulled = SmartWearInput {
+            rpm: 7300.0,
+            gas: 0.0,
+            gear: 6,
+            dt_sec: 0.2,
+            ..base
+        };
+        for _ in 0..10 {
+            assert_eq!(st.tick(pulled), 0.0);
+        }
+
+        // Mechanical over-rev (> 122%) wears after 0.35s even off-throttle in top gear.
         st.reset();
         let over = SmartWearInput {
-            rpm: 7300.0,
+            rpm: 8700.0,
             gas: 0.0,
             gear: 6,
             dt_sec: 0.2,

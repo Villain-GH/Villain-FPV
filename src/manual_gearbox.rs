@@ -1,5 +1,6 @@
 //! Gated manual transmission for GTA VI (build 1.0.2.1), ported from
-//! 0xAuro/NativeTransmission (v0.2.1, GPL-3.0-or-later) building on
+//! 0xAuro/NativeTransmission (v0.2.1, GPL-3.0-or-later, with fixes taken from up to v0.9.1: marked
+//! `NativeTransmission v0.9.1` where they are) building on
 //! MonolithBI/Eq-Transmission-control and jackonick/Manual-6 (`b81bb19`),
 //! adapted to Villain-FPV's cross-platform PengVIn (.so) and Windows (.dll) host.
 
@@ -35,6 +36,8 @@ const REVERSE: u64 = 0xe4;
 const FIRST: u64 = 0xe8;
 /// Shift timer the game clears when it sets `ENGAGED`/`WANTED` itself (+0x519b3d6).
 const SHIFT_TIMER: u64 = 0xec;
+/// Shift progress (f32, 0 = not shifting), reset with a rejected game-requested gear.
+const SHIFT_PROGRESS: u64 = 0x70;
 const DRIVE_NONE: i32 = 3;
 
 const TAP_MS: u64 = 250;
@@ -1091,7 +1094,13 @@ fn step(
         }
     }
 
-    if !shift_enabled || !active || hands_off {
+    // Holding D-Pad Up in a vehicle opens passenger and NPC dialogue prompts: the game gets the
+    // face buttons then, so X/B/A/Y answer the conversation instead of shifting (unless Up itself
+    // is a shift or clutch button). NativeTransmission v0.9.1.
+    let talk_hold =
+        buttons & pad::UP != 0 && (masks[0] | masks[1] | KEY_CLUTCH.load(Relaxed)) & pad::UP == 0;
+
+    if !shift_enabled || !active || hands_off || talk_hold {
         for i in 0..2 {
             side.keys[i] = if masks[i] != 0 && buttons & masks[i] != 0 {
                 Key::Passed
@@ -1510,6 +1519,7 @@ fn filter_pad_gearbox(
             && MANUAL.load(Relaxed)
             && in_car
             && !hands_off
+            && !(buttons & pad::UP != 0 && clutch_key & pad::UP == 0)
             && !clutch_bypass
             && !phone
             && (!menu || (down && CLUTCH_HELD.load(Relaxed)));
@@ -2636,7 +2646,12 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
             } else {
                 (0.0, 0.0)
             };
-            if is_parked || STALLED.load(Relaxed) || lt > BRAKE_CANCEL_NORM || CLUTCH.load(Relaxed)
+            // The handbrake cancels creep too (NativeTransmission v0.9.1): the car stays put.
+            if is_parked
+                || STALLED.load(Relaxed)
+                || HANDBRAKE_HELD.load(Relaxed)
+                || lt > BRAKE_CANCEL_NORM
+                || CLUTCH.load(Relaxed)
             {
                 target_ms = 0.0;
                 torque_scale = 0.0;
@@ -2652,6 +2667,7 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                 && IDLE_CREEP.load(Relaxed)
                 && !STALLED.load(Relaxed)
                 && !CLUTCH.load(Relaxed)
+                && !HANDBRAKE_HELD.load(Relaxed)
                 && lt <= BRAKE_CANCEL_NORM
                 && speed < CREEP_REVERSE_MS;
             if raw_brake_only
@@ -2686,6 +2702,12 @@ unsafe extern "win64" fn before_update(regs_ptr: *mut RegsEx) {
                     wr(gb, ENGAGED, gear);
                     wr(gb, WANTED, gear);
                     wr(gb, SHIFT_TIMER, 0i32);
+                } else if !is_parked && !h_neutral && gear == engaged && wanted != gear {
+                    // The game asked for another gear while ours is engaged (emergency braking):
+                    // drop the request before the step so no phantom downshift plays or starts
+                    // (NativeTransmission v0.9.1).
+                    wr(gb, WANTED, gear);
+                    wr(gb, SHIFT_PROGRESS, 0.0f32);
                 }
             }
         }
@@ -3542,6 +3564,45 @@ mod tests {
         assert_eq!(apply_engine_damage_floor(0.08, 0.05), 0.08);
         assert!(compute_reverse_slam_damage_hp(true, 1.0, 10.0) > 0.0);
         assert_eq!(compute_reverse_slam_damage_hp(true, 1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn holding_dpad_up_gives_the_face_buttons_to_the_game_instead_of_shifting() {
+        let t = Instant::now();
+        let call = |side: &mut PadSide, btns: u32, dt_ms: u64, keys: (u32, u32)| {
+            step(
+                side,
+                btns,
+                t + Duration::from_millis(dt_ms),
+                true,
+                true,
+                true,
+                true,
+                false,
+                keys,
+                pad::DOWN,
+                pad::B,
+                pad::RB,
+                pad::Y,
+                pad::X,
+                pad::LB,
+                [0; 7],
+                true,
+            )
+        };
+        let mut side = PadSide::new();
+        let r = call(&mut side, pad::UP | pad::X, 0, (pad::B, pad::X));
+        assert_eq!(r.shift, 0);
+        assert_ne!(r.buttons & pad::X, 0, "X reaches the game while Up is held");
+        let _ = call(&mut side, pad::UP, 40, (pad::B, pad::X));
+        let r = call(&mut side, pad::UP | pad::X, 400, (pad::B, pad::X));
+        assert_eq!(r.shift, 0, "a long press does not shift either");
+
+        // With Up itself bound as a shift button it still shifts.
+        let mut side = PadSide::new();
+        let _ = call(&mut side, pad::UP, 0, (pad::UP, pad::X));
+        let r = call(&mut side, 0, 60, (pad::UP, pad::X));
+        assert_eq!(r.shift, 1, "Up as a shift button still shifts");
     }
 
     #[test]

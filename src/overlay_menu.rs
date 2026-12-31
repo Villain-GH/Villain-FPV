@@ -6411,8 +6411,12 @@ fn item_description(id: ItemId) -> &'static str {
         JakeBrakeStrength => "Deceleration strength multiplier for the Jake Brake.",
         KbSoftThrottle => "Single W hold caps gas for smooth cruising; double-tap W gives 100%.",
         KbSoftThrottleCap => "Throttle cap used when holding W once with KB Soft Throttle on.",
-        PadSoftThrottle => "Smooth progressive low-end curve or double-pull cap for Xbox/gamepads.",
-        PadSoftThrottleCap => "Throttle cap used in Gamepad Soft Cap mode (double-pull RT = 100%).",
+        PadSoftThrottle => {
+            "Smooth Curve eases the low end. Soft Cap limits partial pulls; pulling RT to the end gives 100%."
+        }
+        PadSoftThrottleCap => {
+            "Throttle limit for partial RT pulls in Soft Cap mode. A firm pull to the end (or a double-pull) gives 100%."
+        }
         AssistAbs => "Physics-rate per-wheel ABS: releases locked wheels & flashes ABS badge.",
         AssistTcs => {
             "Physics-rate traction control: cuts throttle or brakes spinning driven wheels."

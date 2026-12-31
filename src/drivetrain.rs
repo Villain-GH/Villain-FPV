@@ -266,6 +266,10 @@ const REDLINE_BASE_PER_SEC: f32 = 0.004;
 const UNLOADED_GRACE_SEC: f32 = 3.0;
 const LOADED_GRACE_SEC: f32 = 4.0;
 const OVERREV_GRACE_SEC: f32 = 0.35;
+/// Smooth Curve: the part of the trigger that stays linear, the rest follows `rt^2`.
+const CURVE_LINEAR_SHARE: f32 = 0.4;
+/// Soft Cap: trigger travel at which the cap starts easing up to full throttle.
+const CAP_FULL_START: f32 = 0.8;
 /// Over 122% of the nominal top RPM is true mechanical overspin; stock pulls reach about 120%
 /// (NativeTransmission v0.9.1, `kMechanicalOverRevShare`).
 const OVERREV_SHARE: f32 = 1.22;
@@ -883,8 +887,11 @@ impl PadSoftThrottle {
 
     /// Shapes raw gamepad gas (`0..=1`) according to `mode`:
     /// - `Off`: pass through unchanged.
-    /// - `Curve`: progressive low-end precision curve (`rt^2.2`), full pull still gives `1.0`.
-    /// - `Cap`: single pull scales smoothly to `cap`; double-pull RT within 320 ms unlocks `1.0`.
+    /// - `Curve`: gentle low-end curve, `rt * (0.4 + 0.6 * rt)`: finer than linear near the top of
+    ///   the idle zone, never flat, and full pull gives `1.0`.
+    /// - `Cap`: a partial pull is scaled to `cap`; the last fifth of the trigger travel eases up to
+    ///   full throttle, so one firm pull gives `1.0`. A double-pull within 320 ms still gives the
+    ///   unscaled trigger straight away.
     pub fn shape(&mut self, mode: PadSoftThrottleMode, raw_rt: f32, cap: f32, now: Instant) -> f32 {
         let rt = raw_rt.clamp(0.0, 1.0);
         match mode {
@@ -894,7 +901,7 @@ impl PadSoftThrottle {
             }
             PadSoftThrottleMode::Curve => {
                 self.reset();
-                if rt <= 0.0 { 0.0 } else { rt.powf(2.2) }
+                rt * (CURVE_LINEAR_SHARE + (1.0 - CURVE_LINEAR_SHARE) * rt)
             }
             PadSoftThrottleMode::Cap => {
                 let pressed = rt > 0.12;
@@ -911,7 +918,9 @@ impl PadSoftThrottle {
                 if self.full_unlocked {
                     rt
                 } else {
-                    rt * cap.clamp(0.15, 0.90)
+                    let capped = rt * cap.clamp(0.15, 0.90);
+                    let t = ((rt - CAP_FULL_START) / (1.0 - CAP_FULL_START)).clamp(0.0, 1.0);
+                    capped + (rt - capped) * t * t * (3.0 - 2.0 * t)
                 }
             }
         }
@@ -1176,7 +1185,36 @@ mod tests {
 
         let mut pad = PadSoftThrottle::new();
         let curved = pad.shape(PadSoftThrottleMode::Curve, 0.5, 0.45, t0);
-        assert!(curved > 0.15 && curved < 0.30);
+        assert!(
+            curved > 0.25 && curved < 0.36,
+            "half pull is finer than linear: {curved}"
+        );
         assert!((pad.shape(PadSoftThrottleMode::Curve, 1.0, 0.45, t0) - 1.0).abs() < 1e-5);
+        assert_eq!(pad.shape(PadSoftThrottleMode::Curve, 0.0, 0.45, t0), 0.0);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let out = pad.shape(PadSoftThrottleMode::Curve, i as f32 / 100.0, 0.45, t0);
+            assert!(
+                out > last && out - last < 0.03,
+                "curve is steady at {i}%: {out}"
+            );
+            last = out;
+        }
+
+        // Soft Cap: a light or medium pull is capped, one firm pull to the stop is full gas
+        // with no double-tap, and the climb to it has no jump.
+        let mut cap = PadSoftThrottle::new();
+        assert!((cap.shape(PadSoftThrottleMode::Cap, 0.5, 0.45, t0) - 0.225).abs() < 1e-5);
+        assert!((cap.shape(PadSoftThrottleMode::Cap, 0.8, 0.45, t0) - 0.36).abs() < 1e-5);
+        assert!((cap.shape(PadSoftThrottleMode::Cap, 1.0, 0.45, t0) - 1.0).abs() < 1e-5);
+        let mut last = 0.0;
+        for i in 13..=100 {
+            let out = cap.shape(PadSoftThrottleMode::Cap, i as f32 / 100.0, 0.45, t0);
+            assert!(
+                out >= last && out - last < 0.1,
+                "cap climb is steady at {i}%: {out}"
+            );
+            last = out;
+        }
     }
 }

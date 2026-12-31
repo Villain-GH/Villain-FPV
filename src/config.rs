@@ -556,6 +556,8 @@ pub struct Config {
     pub fair_races: bool,
     pub fov_lod_fix: bool,
     pub vehicle_entry_forward: bool,
+    pub on_foot_auto_ads: bool,
+    pub aim_probe: bool,
     pub traffic_density: f32,
     pub parked_density: f32,
     pub fp_vehicle_exposure_ev: f32,
@@ -671,6 +673,8 @@ impl Default for Config {
             fair_races: true,
             fov_lod_fix: true,
             vehicle_entry_forward: true,
+            on_foot_auto_ads: false,
+            aim_probe: false,
             traffic_density: 1.0,
             parked_density: 1.0,
             fp_vehicle_exposure_ev: 0.0,
@@ -1584,6 +1588,16 @@ impl Config {
                         cfg.fov_lod_fix = b;
                     }
                 }
+                "aim_probe" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.aim_probe = b;
+                    }
+                }
+                "on_foot_auto_ads" | "first_person_auto_ads" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.on_foot_auto_ads = b;
+                    }
+                }
                 "vehicle_entry_forward" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.vehicle_entry_forward = b;
@@ -2025,6 +2039,8 @@ impl Config {
                 "vehicle_entry_forward",
                 cfg.vehicle_entry_forward.to_string(),
             ),
+            ("on_foot_auto_ads", cfg.on_foot_auto_ads.to_string()),
+            ("aim_probe", cfg.aim_probe.to_string()),
             (
                 "traffic_density",
                 settings_file::num(cfg.traffic_density, 2),
@@ -2445,6 +2461,8 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         fair_races: true,
         fov_lod_fix: true,
         vehicle_entry_forward: true,
+        on_foot_auto_ads: false,
+        aim_probe: false,
         traffic_density: 1.0,
         parked_density: 1.0,
         fp_vehicle_exposure_ev: 0.0,
@@ -2991,6 +3009,23 @@ mod tests {
         assert!(saved.contains("dial_color_trim = #0A0B0C"));
         assert!(saved.contains("dial_color_text = #F0E0D0"));
         assert_eq!(Config::parse(&saved).dial_colors, cfg.dial_colors);
+    }
+
+    #[test]
+    fn the_on_foot_aim_settings_save_and_load_and_start_off() {
+        let off = Config::default();
+        assert!(!off.on_foot_auto_ads && !off.aim_probe);
+        let cfg = Config {
+            on_foot_auto_ads: true,
+            aim_probe: true,
+            ..Config::default()
+        };
+        let saved = Config::update_ini_text(Config::default_ini(), &cfg);
+        assert!(saved.contains("on_foot_auto_ads = true"));
+        assert!(saved.contains("aim_probe = true"));
+        let back = Config::parse(&saved);
+        assert!(back.on_foot_auto_ads && back.aim_probe);
+        assert!(Config::parse("first_person_auto_ads = true\n").on_foot_auto_ads);
     }
 
     #[test]

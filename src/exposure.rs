@@ -44,7 +44,7 @@ pub fn note_first_person() {
     LAST_FP_MS.store(now_ms(), Ordering::Relaxed);
 }
 
-fn first_person_active() -> bool {
+pub fn first_person_active() -> bool {
     let last = LAST_FP_MS.load(Ordering::Relaxed);
     if last == 0 {
         return false;

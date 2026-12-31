@@ -918,6 +918,19 @@ unsafe fn resolve_drivetrain(base: usize, veh: u64, veh_handle: u32) -> (u64, u6
     }
 }
 
+/// Whether the local player holds a weapon in hand.
+pub unsafe fn local_player_armed(base: usize) -> bool {
+    unsafe {
+        let Some(player) = global::<u64>(base, LOCAL_PLAYER) else {
+            return false;
+        };
+        if !ptr_ok(player) || read::<u8>(player + 0x30) != Some(ENTITY_TYPE_PED) {
+            return false;
+        }
+        read::<u32>(player + 0x9c).is_some_and(|handle| ped_is_armed(base, handle))
+    }
+}
+
 /// Reads the player's current vehicle directly from ECS memory (works in both 1st and 3rd person,
 /// including when the engine is off). Returns `None` when on foot or no local player exists.
 pub unsafe fn player_veh_info(base: usize) -> Option<PlayerVehInfo> {

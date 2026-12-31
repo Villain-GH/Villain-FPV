@@ -181,6 +181,12 @@ pub fn filter_view(buttons: u32, view_mask: u32, now: Instant) -> u32 {
 /// True while the game is unpaused (no pause menu, map or frontend). Unlike the speedometer's
 /// check this ignores which camera director has the view, so a first-person or cinematic vehicle
 /// camera still counts as play. Without the drivecam hook there is no way to tell: true.
+/// Whether the local player holds a weapon in hand.
+pub fn local_player_armed() -> bool {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    base != 0 && unsafe { game::local_player_armed(base) }
+}
+
 pub fn unpaused() -> bool {
     let base = TITLE_BASE.load(Ordering::Acquire);
     base == 0 || unsafe { game::gameplay_view(base) }.1

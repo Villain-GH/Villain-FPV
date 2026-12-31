@@ -1238,8 +1238,39 @@ fn step(
     }
 }
 
+/// The pad as the title should see it: gearbox, camera and menu handling, then the on-foot aim assist.
 #[allow(clippy::too_many_arguments)]
 pub fn filter_pad(
+    buttons: u32,
+    left_trigger: f32,
+    right_trigger: f32,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    now: Instant,
+) -> PadOut {
+    let mut out = filter_pad_gearbox(
+        buttons,
+        left_trigger,
+        right_trigger,
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+        now,
+    );
+    crate::ads_assist::on_pad(&mut out, now);
+    out
+}
+
+/// Whether the local player is known to be on foot (not in any vehicle).
+pub fn on_foot() -> bool {
+    in_vehicle() == Some(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_pad_gearbox(
     buttons: u32,
     left_trigger: f32,
     right_trigger: f32,

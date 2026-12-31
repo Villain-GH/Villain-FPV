@@ -10,6 +10,8 @@
 //! Drop `villain_fpv.so` into PengVIn's `mods/` folder. `villain_fpv.ini`
 //! is created automatically beside it on first launch.
 
+mod ads_assist;
+mod aim_probe;
 mod config;
 mod dial;
 mod drivecam;
@@ -349,6 +351,8 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     overlay_menu::apply_config(cfg);
     drivecam::set_enabled(cfg.drivecam_enabled);
     drivecam::set_entry_forward(cfg.vehicle_entry_forward);
+    ads_assist::apply_config(cfg);
+    aim_probe::apply_config(cfg);
     driving_view::set_enabled(cfg.first_person_driving_only);
     exposure::apply_config(cfg);
     minimap::apply_config(cfg);
@@ -595,6 +599,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let gps_ok = gps::install(base, install);
     let pf = phone_focus::start(base).is_ok();
     fair_races::install(base, install);
+    aim_probe::install(base, install);
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
     let (wh_steer, wh_anim) = wheel::install(base, install);

@@ -644,6 +644,7 @@ enum ItemId {
     FirstPerson,
     FirstPersonDrivingOnly,
     VehicleEntryForward,
+    OnFootAds,
     PhoneFocus,
     BaseExposure,
     SpeedExposure,
@@ -804,6 +805,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(FirstPerson),
             Item(FirstPersonDrivingOnly),
             Item(VehicleEntryForward),
+            Item(OnFootAds),
             Item(PhoneFocus),
             Header("EXPOSURE (1P VEHICLE)"),
             Item(BaseExposure),
@@ -2719,6 +2721,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(|c| c.fov_lod_fix = !c.fov_lod_fix, false);
             cfg_dirty = true;
         }
+        OnFootAds => {
+            config::update_live(|c| c.on_foot_auto_ads = !c.on_foot_auto_ads, false);
+            cfg_dirty = true;
+        }
         VehicleEntryForward => {
             config::update_live(
                 |c| c.vehicle_entry_forward = !c.vehicle_entry_forward,
@@ -4141,6 +4147,11 @@ fn build_rows(
             VehicleEntryForward => RowRender::toggle(
                 "Vehicle Entry Forward Fix",
                 cfg.vehicle_entry_forward,
+                false,
+            ),
+            OnFootAds => RowRender::toggle(
+                "On-Foot Auto ADS (Experimental)",
+                cfg.on_foot_auto_ads,
                 false,
             ),
             PhoneFocus => RowRender::toggle("Phone Focus Fix", cfg.phone_focus, false),
@@ -6318,6 +6329,9 @@ fn item_description(id: ItemId) -> &'static str {
         FirstPerson => "Adds First Person as the 4th camera view on View / V.",
         FirstPersonDrivingOnly => "Glides into 1P when entering a vehicle and back to 3P on foot.",
         VehicleEntryForward => "Keeps the 1P camera facing forward when climbing into a vehicle.",
+        OnFootAds => {
+            "Holding aim in 1P on foot adds one R3 click, which is the game's aim down sights. Click R3 yourself to take over."
+        }
         PhoneFocus => "Keeps the world sharp instead of blurred during 1P phone calls.",
         BaseExposure => "Base exterior exposure offset (EV) while seated in 1P vehicles.",
         SpeedExposure => "Target exterior exposure (EV) ramped smoothly as speed climbs.",

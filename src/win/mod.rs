@@ -366,6 +366,7 @@ mod runtime {
         let gps_ok = crate::gps::install(game_base, &mut install);
         let pf = crate::phone_focus::start(game_base).is_ok();
         crate::fair_races::install(game_base, &mut install);
+        crate::aim_probe::install(game_base, &mut install);
         let fovs = crate::fov::install(game_base);
         let lod = crate::fov::install_lod_fix(game_base, &mut install);
         let (wh_steer, wh_anim) = crate::wheel::install(game_base, &mut install);

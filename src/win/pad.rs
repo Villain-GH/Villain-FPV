@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::manual_gearbox::pad;
-use crate::win::ffi::make_rw;
+use crate::win::ffi::{self, make_rw};
 use crate::win::iat::{find_iat_slot, hook_iat};
 
 // Standard Win32 XINPUT_GAMEPAD button bitmasks.
@@ -330,18 +330,89 @@ unsafe fn patch_reading_vtable_slot(
     }
 }
 
+/// Whether a committed page with these flags can be executed.
+fn protect_runs_code(state: u32, protect: u32) -> bool {
+    state == ffi::MEM_COMMIT
+        && protect & (ffi::PAGE_NOACCESS | ffi::PAGE_GUARD) == 0
+        && protect & 0xF0 != 0
+}
+
+/// Whether `addr` lies in executable memory.
+unsafe fn runs_code(addr: usize) -> bool {
+    let mut info = ffi::MEMORY_BASIC_INFORMATION::default();
+    let got = unsafe {
+        ffi::VirtualQuery(
+            addr as *const c_void,
+            &mut info,
+            size_of::<ffi::MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    got != 0 && protect_runs_code(info.state, info.protect)
+}
+
+/// The `IGameInput*` that the loader answers the title's `GameInput.dll` import (ordinal 1,
+/// `GameInputCreate`) with, asked for once and kept.
+///
+/// A loader that runs the title's input above GameInput never has the title create its own object,
+/// so the singleton the readings are normally found through stays empty. Its answer to the import
+/// is still a working `IGameInput`, and the readings it hands out share one vtable, which is where
+/// the hooks go. `Err` says what is missing.
+pub(crate) unsafe fn game_input_from_import(game_base: usize) -> Result<usize, String> {
+    static OBJECT: AtomicUsize = AtomicUsize::new(0);
+    let known = OBJECT.load(Ordering::Acquire);
+    if known != 0 {
+        return Ok(known);
+    }
+    let slot = unsafe { find_iat_slot(game_base, "GameInput.dll", "#1") }
+        .ok_or("the title shows no GameInput.dll ordinal 1 import")?;
+    // Until the loader has bound the import the slot still holds the file's own entry (an ordinal
+    // or a name's address), which is no code: only a function in executable memory is called.
+    let create = crate::read_mem::<usize>(slot)
+        .filter(|&f| f >= 0x10000 && unsafe { runs_code(f) })
+        .ok_or_else(|| {
+            format!("the GameInput import at {slot:#x} is not bound to a function yet")
+        })?;
+    let create: unsafe extern "system" fn(*mut *mut c_void) -> i32 =
+        unsafe { std::mem::transmute(create) };
+    let mut object: *mut c_void = null_mut();
+    let hr = unsafe { create(&mut object) };
+    if hr < 0 || object.is_null() {
+        return Err(format!(
+            "GameInputCreate through the import failed (hr {hr:#x})"
+        ));
+    }
+    if OBJECT
+        .compare_exchange(0, object as usize, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        crate::log(&format!(
+            "gameinput: the title has no GameInput object of its own; using the one its import gives, {:#x}",
+            object as usize
+        ));
+    }
+    Ok(OBJECT.load(Ordering::Acquire))
+}
+
+/// The title's `IGameInput*`: its own singleton once it has made one, else [`game_input_from_import`].
+pub(crate) unsafe fn game_input_object(game_base: usize) -> Result<usize, String> {
+    let singleton = crate::read_mem::<usize>(game_base + GAMEINPUT_SINGLETON_RVA);
+    if let Some(object) = singleton.filter(|&p| p >= 0x10000) {
+        return Ok(object);
+    }
+    unsafe { game_input_from_import(game_base) }.map_err(|why| {
+        format!("the title has no GameInput object yet (slot holds {singleton:x?}); {why}")
+    })
+}
+
 /// Attempts to hook `IGameInputReading::GetGamepadState` and `GetMouseState` via the title's
 /// `IGameInput*` singleton. Safe to poll periodically until a reading exists.
 pub unsafe fn try_hook_gameinput(game_base: usize) -> bool {
     if GAMEINPUT_HOOKED.load(Ordering::Acquire) && GAMEINPUT_MOUSE_HOOKED.load(Ordering::Acquire) {
         return true;
     }
-    let Some(gi_ptr) = crate::read_mem::<usize>(game_base + GAMEINPUT_SINGLETON_RVA) else {
+    let Ok(gi_ptr) = (unsafe { game_input_object(game_base) }) else {
         return false;
     };
-    if gi_ptr < 0x10000 {
-        return false;
-    }
     let Some(gi_vtable) = crate::read_mem::<usize>(gi_ptr) else {
         return false;
     };
@@ -519,4 +590,21 @@ pub unsafe fn install(host_base: usize) -> usize {
         }
     }
     hooked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::protect_runs_code;
+    use crate::win::ffi::MEM_COMMIT;
+
+    #[test]
+    fn only_committed_executable_pages_count_as_code() {
+        assert!(protect_runs_code(MEM_COMMIT, 0x20), "execute-read");
+        assert!(protect_runs_code(MEM_COMMIT, 0x40), "execute-read-write");
+        assert!(!protect_runs_code(MEM_COMMIT, 0x02), "read-only data");
+        assert!(!protect_runs_code(MEM_COMMIT, 0x04), "read-write data");
+        assert!(!protect_runs_code(MEM_COMMIT, 0x20 | 0x100), "guard page");
+        assert!(!protect_runs_code(0x2000, 0x20), "reserved, not committed");
+        assert!(!protect_runs_code(MEM_COMMIT, 0x01), "no access");
+    }
 }

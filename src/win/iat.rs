@@ -54,12 +54,19 @@ pub unsafe fn find_iat_slot(module_base: usize, dll_name: &str, fn_name: &str) -
                         break;
                     }
                     // Bit 63 clear => import by name (IMAGE_IMPORT_BY_NAME: u16 Hint + NUL name).
-                    if entry >> 63 == 0 {
+                    // Bit 63 set => import by ordinal, asked for as "#<ordinal>".
+                    let matches = if entry >> 63 == 0 {
                         let name_ptr = (module_base + entry as usize + 2) as *const c_char;
                         let cur_fn = unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy();
-                        if cur_fn == fn_name {
-                            return Some(module_base + first_thunk + i * 8);
-                        }
+                        cur_fn == fn_name
+                    } else {
+                        fn_name
+                            .strip_prefix('#')
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .is_some_and(|ordinal| entry & 0xFFFF == ordinal)
+                    };
+                    if matches {
+                        return Some(module_base + first_thunk + i * 8);
                     }
                     i += 1;
                 }
@@ -85,4 +92,58 @@ pub unsafe fn hook_iat(
     let _writable = unsafe { make_rw(slot, size_of::<usize>())? };
     unsafe { std::ptr::write_volatile(slot as *mut usize, replacement) };
     Some(orig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_iat_slot;
+
+    /// A bare PE64 image with one import module, `GameInput.dll`, importing ordinal 1 and a name.
+    fn image() -> Vec<u8> {
+        let mut b = vec![0u8; 0x700];
+        let put32 =
+            |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let put64 =
+            |b: &mut [u8], at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        b[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
+        put32(&mut b, 0x3C, 0x40);
+        put32(&mut b, 0x40, 0x0000_4550);
+        b[0x40 + 24..0x40 + 26].copy_from_slice(&0x020Bu16.to_le_bytes());
+        put32(&mut b, 0x40 + 24 + 112 + 8, 0x200);
+        // Descriptor: ILT 0x400, name 0x300, IAT 0x500; then the all-zero terminator.
+        put32(&mut b, 0x200, 0x400);
+        put32(&mut b, 0x200 + 12, 0x300);
+        put32(&mut b, 0x200 + 16, 0x500);
+        b[0x300..0x300 + 14].copy_from_slice(b"GameInput.dll\0");
+        put64(&mut b, 0x400, 0x8000_0000_0000_0001);
+        put64(&mut b, 0x408, 0x600);
+        b[0x602..0x602 + 7].copy_from_slice(b"Another");
+        b
+    }
+
+    #[test]
+    fn an_import_by_ordinal_is_found_by_its_number() {
+        let img = image();
+        let base = img.as_ptr() as usize;
+        assert_eq!(
+            unsafe { find_iat_slot(base, "gameinput.dll", "#1") },
+            Some(base + 0x500)
+        );
+        assert_eq!(unsafe { find_iat_slot(base, "GameInput.dll", "#2") }, None);
+    }
+
+    #[test]
+    fn an_import_by_name_is_still_found_by_its_name() {
+        let img = image();
+        let base = img.as_ptr() as usize;
+        assert_eq!(
+            unsafe { find_iat_slot(base, "GameInput.dll", "Another") },
+            Some(base + 0x508)
+        );
+        assert_eq!(
+            unsafe { find_iat_slot(base, "GameInput.dll", "Missing") },
+            None
+        );
+        assert_eq!(unsafe { find_iat_slot(base, "Other.dll", "#1") }, None);
+    }
 }

@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(not(windows))]
 const GAMEINPUT_SINGLETON_RVA: usize = 0x09ab_15e8;
 const KIND_KEYBOARD: u32 = 0x10;
 const KIND_GAMEPAD: u32 = 0x4_0000;
@@ -338,18 +339,34 @@ fn remove_vks(keys: &mut [KeyState], n: usize, strip: &[u8]) -> usize {
     kept
 }
 
+/// The title's `IGameInput*`, or what is missing. On Windows a loader that runs the title's input
+/// itself leaves the title's own singleton empty, and its answer to the `GameInput.dll` import is
+/// used instead.
+#[cfg(windows)]
+unsafe fn game_input_object(base: usize) -> Result<usize, String> {
+    unsafe { crate::win::pad::game_input_object(base) }
+}
+
+#[cfg(not(windows))]
+unsafe fn game_input_object(base: usize) -> Result<usize, String> {
+    let singleton = crate::read_mem::<usize>(base + GAMEINPUT_SINGLETON_RVA);
+    singleton
+        .filter(|&p| p >= 0x10000)
+        .ok_or_else(|| format!("the title has no GameInput object yet (slot holds {singleton:x?})"))
+}
+
 /// Hooks the keyboard reading's `GetKeyState` once the title's GameInput has a reading.
 /// Safe to call repeatedly (once a second) until it returns true.
 pub unsafe fn try_hook(base: usize) -> bool {
     if base == 0 || (HOOKED.load(Ordering::Acquire) && COUNT_HOOKED.load(Ordering::Acquire)) {
         return true;
     }
-    let singleton = crate::read_mem::<usize>(base + GAMEINPUT_SINGLETON_RVA);
-    let Some(gi) = singleton.filter(|&p| p >= 0x10000) else {
-        hook_stage(1, || {
-            format!("the title has no GameInput object yet (slot holds {singleton:x?})")
-        });
-        return false;
+    let gi = match unsafe { game_input_object(base) } {
+        Ok(gi) => gi,
+        Err(why) => {
+            hook_stage(1, || why);
+            return false;
+        }
     };
     let Some(get_current) = crate::read_mem::<usize>(gi)
         .filter(|&v| v >= 0x10000)
@@ -454,14 +471,15 @@ fn polled_vks() -> impl Iterator<Item = u8> {
     .flatten()
 }
 
-/// Keyboard fallback for loaders that never hand the title's keyboard to us.
+/// Keyboard fallback for when the title's keyboard readings do not reach our hooks.
 ///
-/// Our hooks sit on the title's own `IGameInputReading`. A loader that replaces the engine's
-/// input above GameInput (Tequila's native mode) gives the title no GameInput object to hook, so
-/// the menu key, the Manual/Auto toggle and every other key binding went unheard. While the
-/// title is not taking keyboard readings through our hooks, the keys are read here instead, once
-/// per drawn frame, with the game window in front, and fed to the same filters. The only thing
-/// missing is stripping the keys from the game, which needs the hook.
+/// Our hooks sit on the title's `IGameInputReading`. On a loader that runs the title's input above
+/// GameInput the readings come from the loader's own `GameInput` object (see
+/// `win::pad::game_input_from_import`), and until that is hooked, or on a loader that does not
+/// read through it, the menu key, the Manual/Auto toggle and every other key binding would go
+/// unheard. While the title is not taking keyboard readings through our hooks, the keys are read
+/// here instead, once per drawn frame, with the game window in front, and fed to the same filters.
+/// The only thing missing is stripping the keys from the game, which needs the hook.
 #[cfg(windows)]
 pub fn poll_fallback() {
     #[link(name = "user32")]

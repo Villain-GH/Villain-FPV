@@ -224,6 +224,7 @@ impl SpeedoCanvas {
         // we inspect `self.dirty` or return `&self.pixels`.
         let ov = unsafe { self.as_overlay(screen_w, screen_h) };
         crate::config::vehicle_tick();
+        crate::view_key::poll_fallback();
         crate::speedometer::draw(&ov, game_base);
         crate::overlay_menu::draw(&ov, game_base);
         self.finish_frame()

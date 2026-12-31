@@ -7,7 +7,8 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const GAMEINPUT_SINGLETON_RVA: usize = 0x09ab_15e8;
@@ -64,6 +65,38 @@ struct LastKeyReading {
     keys: [KeyState; MAX_CACHED_KEYS],
 }
 
+/// How long the title may go without a keyboard reading through our hooks before the polled
+/// fallback takes over. Loaders that run the title's own GameInput keep it far below this.
+#[cfg_attr(not(windows), allow(dead_code))]
+const HOOK_QUIET_MS: u64 = 1500;
+
+/// Milliseconds (plus one, so that zero means never) at which the title last took a keyboard
+/// reading through `hk_get_key_state` or `hk_get_key_count`.
+static LAST_HOOK_MS: AtomicU64 = AtomicU64::new(0);
+/// Why `try_hook` has not hooked yet; logged when it changes so a log shows where it stopped.
+static HOOK_STAGE: AtomicU8 = AtomicU8::new(0);
+
+fn ms_now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn note_hook_activity() {
+    LAST_HOOK_MS.store(ms_now(), Ordering::Relaxed);
+}
+
+/// Whether the title has stopped (or never began) reading the keyboard through our hooks.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hook_is_quiet(last_ms: u64, now_ms: u64) -> bool {
+    last_ms == 0 || now_ms.saturating_sub(last_ms) > HOOK_QUIET_MS
+}
+
+fn hook_stage(stage: u8, why: impl FnOnce() -> String) {
+    if HOOK_STAGE.swap(stage, Ordering::Relaxed) != stage {
+        crate::log(&format!("view key: not hooked yet: {}", why()));
+    }
+}
+
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static COUNT_HOOKED: AtomicBool = AtomicBool::new(false);
 static ORIG: AtomicUsize = AtomicUsize::new(0);
@@ -100,6 +133,9 @@ fn handle_empty_key_count(now: Instant) -> u32 {
 unsafe extern "win64" fn hk_get_key_count(this: *mut c_void) -> u32 {
     let orig: GetKeyCountFn = unsafe { std::mem::transmute(ORIG_COUNT.load(Ordering::Acquire)) };
     let n = unsafe { orig(this) };
+    if n != 0 {
+        note_hook_activity();
+    }
     if n != 0 || this.is_null() {
         return n;
     }
@@ -116,6 +152,7 @@ unsafe extern "win64" fn hk_get_key_count(this: *mut c_void) -> u32 {
     if !is_keyboard {
         return 0;
     }
+    note_hook_activity();
     handle_empty_key_count(Instant::now())
 }
 
@@ -168,6 +205,7 @@ fn dedup_filter_keys(
 unsafe extern "win64" fn hk_get_key_state(this: *mut c_void, max: u32, out: *mut KeyState) -> u32 {
     let orig: GetKeyStateFn = unsafe { std::mem::transmute(ORIG.load(Ordering::Acquire)) };
     let n = unsafe { orig(this, max, out) };
+    note_hook_activity();
     if out.is_null() {
         return n;
     }
@@ -306,9 +344,11 @@ pub unsafe fn try_hook(base: usize) -> bool {
     if base == 0 || (HOOKED.load(Ordering::Acquire) && COUNT_HOOKED.load(Ordering::Acquire)) {
         return true;
     }
-    let Some(gi) =
-        crate::read_mem::<usize>(base + GAMEINPUT_SINGLETON_RVA).filter(|&p| p >= 0x10000)
-    else {
+    let singleton = crate::read_mem::<usize>(base + GAMEINPUT_SINGLETON_RVA);
+    let Some(gi) = singleton.filter(|&p| p >= 0x10000) else {
+        hook_stage(1, || {
+            format!("the title has no GameInput object yet (slot holds {singleton:x?})")
+        });
         return false;
     };
     let Some(get_current) = crate::read_mem::<usize>(gi)
@@ -318,6 +358,9 @@ pub unsafe fn try_hook(base: usize) -> bool {
         })
         .filter(|&f| f >= 0x10000)
     else {
+        hook_stage(2, || {
+            format!("GameInput object at {gi:#x} has no readable GetCurrentReading")
+        });
         return false;
     };
     let get_current: GetCurrentReadingFn = unsafe { std::mem::transmute(get_current) };
@@ -326,6 +369,11 @@ pub unsafe fn try_hook(base: usize) -> bool {
         let mut reading: *mut c_void = null_mut();
         let hr = unsafe { get_current(gi as *mut c_void, kind, null_mut(), &mut reading) };
         if hr < 0 || reading.is_null() {
+            if kind == KIND_KEYBOARD {
+                hook_stage(3, || {
+                    format!("no keyboard reading from GameInput (hr {hr:#x})")
+                });
+            }
             continue;
         }
         let vt = crate::read_mem::<usize>(reading as usize).filter(|&v| v >= 0x10000);
@@ -382,6 +430,95 @@ pub unsafe fn try_hook(base: usize) -> bool {
     }
     false
 }
+
+/// Virtual keys the polled fallback reads: everything a binding can be (no mouse buttons).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn polled_vks() -> impl Iterator<Item = u8> {
+    [
+        0x08..=0x09,
+        0x0D..=0x0D,
+        0x10..=0x14,
+        0x1B..=0x1B,
+        0x20..=0x28,
+        0x2D..=0x2E,
+    ]
+    .into_iter()
+    .chain([
+        0x30..=0x39,
+        0x41..=0x5A,
+        0x60..=0x87,
+        0x90..=0x91,
+        0xA0..=0xA5,
+    ])
+    .chain([0xBA..=0xC0, 0xDB..=0xDF])
+    .flatten()
+}
+
+/// Keyboard fallback for loaders that never hand the title's keyboard to us.
+///
+/// Our hooks sit on the title's own `IGameInputReading`. A loader that replaces the engine's
+/// input above GameInput (Tequila's native mode) gives the title no GameInput object to hook, so
+/// the menu key, the Manual/Auto toggle and every other key binding went unheard. While the
+/// title is not taking keyboard readings through our hooks, the keys are read here instead, once
+/// per drawn frame, with the game window in front, and fed to the same filters. The only thing
+/// missing is stripping the keys from the game, which needs the hook.
+#[cfg(windows)]
+pub fn poll_fallback() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+    static ANNOUNCED: AtomicBool = AtomicBool::new(false);
+
+    if !hook_is_quiet(LAST_HOOK_MS.load(Ordering::Relaxed), ms_now()) {
+        return;
+    }
+    let now = Instant::now();
+    let in_front = {
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid = 0u32;
+        !hwnd.is_null()
+            && unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } != 0
+            && pid == unsafe { GetCurrentProcessId() }
+    };
+    let mut held = [0u8; 32];
+    let mut n = 0usize;
+    if in_front {
+        for vk in polled_vks() {
+            if n < held.len() && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0 {
+                held[n] = vk;
+                n += 1;
+            }
+        }
+    }
+    if n > 0 && !ANNOUNCED.swap(true, Ordering::Relaxed) {
+        crate::log(
+            "view key: the title takes no keyboard readings through GameInput here; \
+             reading keys from the window instead (menu, Manual/Auto and the other key bindings)",
+        );
+    }
+    let held = &held[..n];
+    let modifier_held = held.iter().any(|&vk| {
+        matches!(
+            vk,
+            VK_CONTROL | VK_MENU | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU
+        )
+    });
+    let (overlay_open, _) = crate::overlay_menu::filter_keyboard(held, modifier_held, now);
+    if !overlay_open || crate::overlay_menu::is_aiming() {
+        let _ = crate::manual_gearbox::filter_keyboard(held, modifier_held, now);
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn poll_fallback() {}
 
 #[cfg(test)]
 mod tests {
@@ -536,5 +673,66 @@ mod tests {
             },
         );
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn the_polled_set_covers_every_default_key_binding() {
+        let polled: Vec<u8> = polled_vks().collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            polled.iter().all(|vk| seen.insert(*vk)),
+            "a key is polled twice"
+        );
+        assert!(
+            !polled.iter().any(|vk| (0x01..=0x06).contains(vk)),
+            "mouse buttons are not keys"
+        );
+        let c = crate::config::Config::default();
+        for (name, vk) in [
+            ("menu", c.menu_key),
+            ("up", c.manual_key_up),
+            ("down", c.manual_key_down),
+            ("clutch", c.manual_key_clutch),
+            ("toggle", c.manual_key_toggle),
+            ("hud cycle", c.manual_key_hud_cycle),
+            ("park", c.manual_key_park),
+            ("signal left", c.signal_left_key),
+            ("signal right", c.signal_right_key),
+            ("cruise", c.cruise_key),
+            ("repair", c.repair_key),
+            ("clear wanted", c.clear_wanted_key),
+            ("fuel", c.fuel_key),
+            ("register", c.register_vehicle_key),
+            ("visor", c.visor_key),
+            ("hazards", c.hazards_key),
+            ("windows", c.windows_key),
+        ] {
+            assert!(
+                vk == 0 || polled.contains(&vk),
+                "default {name} key {vk:#x} is not polled"
+            );
+        }
+        for vk in [
+            b'W', b'A', b'S', b'D', b'Q', b'E', 0x26, 0x28, 0x0D, 0x1B, 0x08, 0x20, 0x09,
+        ] {
+            assert!(
+                polled.contains(&vk),
+                "menu navigation key {vk:#x} is not polled"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fallback_takes_over_only_when_the_hooks_go_quiet() {
+        assert!(hook_is_quiet(0, 10), "never read: quiet");
+        assert!(!hook_is_quiet(1000, 1500), "a reading half a second ago");
+        assert!(
+            hook_is_quiet(1000, 1000 + HOOK_QUIET_MS + 1),
+            "no reading for too long"
+        );
+        assert!(
+            !hook_is_quiet(5000, 4000),
+            "clock never runs backwards into quiet"
+        );
     }
 }

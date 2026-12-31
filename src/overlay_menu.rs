@@ -4150,7 +4150,7 @@ fn build_rows(
                 false,
             ),
             OnFootAds => RowRender::toggle(
-                "On-Foot Auto ADS (Experimental)",
+                "On-Foot Remember ADS (Experimental)",
                 cfg.on_foot_auto_ads,
                 false,
             ),
@@ -6330,7 +6330,7 @@ fn item_description(id: ItemId) -> &'static str {
         FirstPersonDrivingOnly => "Glides into 1P when entering a vehicle and back to 3P on foot.",
         VehicleEntryForward => "Keeps the 1P camera facing forward when climbing into a vehicle.",
         OnFootAds => {
-            "Holding aim in 1P on foot adds one R3 click, which is the game's aim down sights. Click R3 yourself to take over."
+            "In 1P on foot, aim starts down the sights if your last aim ended there. Your own R3 clicks while aiming are what it remembers."
         }
         PhoneFocus => "Keeps the world sharp instead of blurred during 1P phone calls.",
         BaseExposure => "Base exterior exposure offset (EV) while seated in 1P vehicles.",

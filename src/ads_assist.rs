@@ -1,8 +1,10 @@
-//! Aim down sights by default in first person on foot.
+//! Remembers the aiming mode (hip or down the sights) in first person on foot.
 //!
-//! The game's sight aim is the R3 click while the aim trigger is held. With the setting on, one R3
-//! press is added to the pad once the aim trigger has been held for a moment, on foot, in first
-//! person, unless the player clicks R3 themselves while aiming (then they are in charge).
+//! The game's sight aim is the R3 click while the aim trigger is held, and every aim starts at the
+//! hip. With the setting on, the last mode the player ended an aim in is remembered: when the
+//! trigger has been held for a moment, on foot, in first person, with a weapon in hand, and the last
+//! aim was down the sights, one R3 press is added. The player's own R3 clicks while aiming change
+//! what is remembered. The first aim after a launch goes down the sights.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
@@ -58,7 +60,13 @@ pub fn on_pad(out: &mut PadOut, now: Instant) {
 
 struct Assist {
     held_since: Option<Instant>,
-    done: bool,
+    /// The sights were last used: the mode the next aim starts in.
+    remembered_ads: bool,
+    /// Our best model of the game's state in this aim (every aim starts at the hip).
+    in_ads: bool,
+    /// The hold is over, so the decision (click or not) has been made for this aim.
+    decided: bool,
+    r3_was_down: bool,
     press_until: Option<Instant>,
 }
 
@@ -66,27 +74,44 @@ impl Assist {
     const fn new() -> Self {
         Self {
             held_since: None,
-            done: false,
+            remembered_ads: true,
+            in_ads: false,
+            decided: false,
+            r3_was_down: false,
             press_until: None,
         }
+    }
+
+    /// Back to between aims. What is remembered stays.
+    fn let_go(&mut self) {
+        *self = Self {
+            remembered_ads: self.remembered_ads,
+            ..Self::new()
+        };
     }
 
     /// Whether the extra click is down this frame.
     fn step(&mut self, on: bool, buttons: u32, aim_trigger: f32, now: Instant) -> bool {
         if !on || aim_trigger < AIM_TRIGGER {
-            *self = Self::new();
+            self.let_go();
             return false;
         }
-        if buttons & pad::RS != 0 {
-            // The player clicked it: leave the sight to them until they let go of the trigger.
-            self.done = true;
+        let r3_down = buttons & pad::RS != 0;
+        if r3_down && !self.r3_was_down {
+            // The player's own click flips the sights, and the mode they leave it in is kept.
+            self.in_ads = !self.in_ads;
+            self.remembered_ads = self.in_ads;
+            self.decided = true;
             self.press_until = None;
-            return false;
         }
+        self.r3_was_down = r3_down;
         let since = *self.held_since.get_or_insert(now);
-        if !self.done && now.saturating_duration_since(since) >= HOLD {
-            self.done = true;
-            self.press_until = Some(now + PRESS);
+        if !self.decided && now.saturating_duration_since(since) >= HOLD {
+            self.decided = true;
+            if self.remembered_ads {
+                self.in_ads = true;
+                self.press_until = Some(now + PRESS);
+            }
         }
         self.press_until.is_some_and(|until| now < until)
     }
@@ -100,8 +125,17 @@ mod tests {
         t0 + Duration::from_millis(n)
     }
 
+    /// Holds aim for `len` ms from `from`, stepping every 10 ms; returns whether a click was seen.
+    fn hold(a: &mut Assist, t0: Instant, from: u64, len: u64) -> bool {
+        let mut clicked = false;
+        for n in (from..from + len).step_by(10) {
+            clicked |= a.step(true, 0, 1.0, ms(t0, n));
+        }
+        clicked
+    }
+
     #[test]
-    fn one_click_after_the_hold_then_nothing_until_the_trigger_is_let_go() {
+    fn the_first_aim_goes_down_the_sights_after_the_hold_with_one_click() {
         let t0 = Instant::now();
         let mut a = Assist::new();
         assert!(!a.step(true, 0, 1.0, ms(t0, 0)), "not yet");
@@ -109,33 +143,71 @@ mod tests {
         assert!(a.step(true, 0, 1.0, ms(t0, 160)), "click down");
         assert!(a.step(true, 0, 1.0, ms(t0, 240)), "click still down");
         assert!(!a.step(true, 0, 1.0, ms(t0, 270)), "click released");
-        assert!(!a.step(true, 0, 1.0, ms(t0, 2000)), "only once per hold");
-        assert!(!a.step(true, 0, 0.0, ms(t0, 2100)), "trigger let go");
-        assert!(!a.step(true, 0, 1.0, ms(t0, 2200)), "new hold, not yet");
-        assert!(a.step(true, 0, 1.0, ms(t0, 2360)), "clicks again");
+        assert!(!a.step(true, 0, 1.0, ms(t0, 2000)), "only once per aim");
     }
 
     #[test]
-    fn a_tap_of_the_trigger_never_clicks() {
+    fn leaving_the_sights_with_your_own_click_is_remembered() {
+        let t0 = Instant::now();
+        let mut a = Assist::new();
+        assert!(hold(&mut a, t0, 0, 400), "first aim: sights");
+        // The player clicks R3 to drop to the hip, then lets go of aim.
+        assert!(!a.step(true, pad::RS, 1.0, ms(t0, 500)));
+        assert!(!a.step(true, 0, 1.0, ms(t0, 520)));
+        assert!(!a.step(true, 0, 0.0, ms(t0, 600)), "aim released");
+        assert!(!hold(&mut a, t0, 700, 600), "next aim stays at the hip");
+        assert!(!a.step(true, 0, 0.0, ms(t0, 1400)));
+        assert!(!hold(&mut a, t0, 1500, 600), "and the one after");
+    }
+
+    #[test]
+    fn going_down_the_sights_yourself_is_remembered_too() {
+        let t0 = Instant::now();
+        let mut a = Assist::new();
+        // Drop to hip first so the memory says hip.
+        assert!(hold(&mut a, t0, 0, 400));
+        assert!(!a.step(true, pad::RS, 1.0, ms(t0, 500)));
+        assert!(!a.step(true, 0, 1.0, ms(t0, 520)));
+        assert!(!a.step(true, 0, 0.0, ms(t0, 600)));
+        // This aim the player clicks into the sights at once, before the hold is over.
+        assert!(!a.step(true, 0, 1.0, ms(t0, 700)));
+        assert!(!a.step(true, pad::RS, 1.0, ms(t0, 730)));
+        assert!(!a.step(true, 0, 1.0, ms(t0, 760)));
+        assert!(
+            !a.step(true, 0, 1.0, ms(t0, 900)),
+            "no click on top of theirs"
+        );
+        assert!(!a.step(true, 0, 0.0, ms(t0, 1000)));
+        assert!(
+            hold(&mut a, t0, 1100, 400),
+            "the next aim starts in the sights"
+        );
+    }
+
+    #[test]
+    fn a_held_r3_counts_as_one_click() {
+        let t0 = Instant::now();
+        let mut a = Assist::new();
+        assert!(hold(&mut a, t0, 0, 400));
+        for n in (500..800).step_by(10) {
+            let _ = a.step(true, pad::RS, 1.0, ms(t0, n));
+        }
+        assert!(!a.step(true, 0, 0.0, ms(t0, 900)));
+        assert!(
+            !hold(&mut a, t0, 1000, 600),
+            "one click left the sights, once"
+        );
+    }
+
+    #[test]
+    fn a_tap_of_the_trigger_never_clicks_and_changes_nothing() {
         let t0 = Instant::now();
         let mut a = Assist::new();
         for n in (0..140).step_by(10) {
             assert!(!a.step(true, 0, 1.0, ms(t0, n)));
         }
         assert!(!a.step(true, 0, 0.0, ms(t0, 150)));
-        assert!(!a.step(true, 0, 1.0, ms(t0, 160)));
-    }
-
-    #[test]
-    fn the_players_own_click_is_left_alone() {
-        let t0 = Instant::now();
-        let mut a = Assist::new();
-        assert!(!a.step(true, 0, 1.0, ms(t0, 0)));
-        assert!(!a.step(true, pad::RS, 1.0, ms(t0, 100)));
-        assert!(
-            !a.step(true, 0, 1.0, ms(t0, 400)),
-            "no click on top of theirs"
-        );
+        assert!(hold(&mut a, t0, 200, 400), "the memory is still the sights");
     }
 
     #[test]

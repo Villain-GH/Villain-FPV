@@ -6831,6 +6831,50 @@ mod tests {
     }
 
     #[test]
+    fn every_numpad_key_can_be_bound_to_any_keyboard_hotkey() {
+        let _guard = TEST_OVERLAY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let vks: Vec<u8> = (0x60..=0x6F).filter(|&vk| vk != 0x6C).collect();
+        for target in BindTarget::ALL.into_iter().filter(|t| !t.is_pad()) {
+            for &vk in &vks {
+                if config::key::parse(&config::key::name(vk)) != Some(vk) {
+                    continue;
+                }
+                let now = Instant::now();
+                OPEN.store(true, Relaxed);
+                {
+                    let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+                    st.reset_inputs();
+                    st.binding = Some(target);
+                    st.bind_wait_kb_release = false;
+                }
+                config::update_live(|c| target.set(c, 0), false);
+                let _ = filter_keyboard(&[vk], false, now);
+                let got = {
+                    let mut value = 0;
+                    config::update_live(
+                        |c| {
+                            value = target.get(c);
+                        },
+                        false,
+                    );
+                    value
+                };
+                assert_eq!(
+                    got,
+                    u32::from(vk),
+                    "{target:?} did not take numpad key {vk:#x}"
+                );
+                let mut st = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+                st.reset_inputs();
+                drop(st);
+                OPEN.store(false, Relaxed);
+            }
+        }
+    }
+
+    #[test]
     fn cross_device_aim_and_bind_wait_flags_do_not_race() {
         let _guard = TEST_OVERLAY_LOCK
             .lock()

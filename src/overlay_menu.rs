@@ -6835,6 +6835,7 @@ mod tests {
         let _guard = TEST_OVERLAY_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let saved = config::snapshot();
         let vks: Vec<u8> = (0x60..=0x6F).filter(|&vk| vk != 0x6C).collect();
         for target in BindTarget::ALL.into_iter().filter(|t| !t.is_pad()) {
             for &vk in &vks {
@@ -6872,6 +6873,7 @@ mod tests {
                 OPEN.store(false, Relaxed);
             }
         }
+        config::update_live(|c| *c = saved, false);
     }
 
     #[test]

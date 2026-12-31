@@ -750,6 +750,8 @@ enum ItemId {
     ResetWheel,
     // HUD
     SpeedoLayout,
+    EditScope,
+    ResetCarSettings,
     SpeedoLayoutBike,
     SpeedoLayoutBoat,
     SpeedoLayoutAir,
@@ -795,6 +797,9 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
     use RowKind::{Header, Item};
     match tab {
         Tab::CamFov => vec![
+            Header("SETTINGS FOR"),
+            Item(EditScope),
+            Item(ResetCarSettings),
             Header("FIRST PERSON"),
             Item(FirstPerson),
             Item(FirstPersonDrivingOnly),
@@ -855,6 +860,9 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(ResetMirrors),
         ],
         Tab::Shifting => vec![
+            Header("SETTINGS FOR"),
+            Item(EditScope),
+            Item(ResetCarSettings),
             Header("TRANSMISSION"),
             Item(GatedShifting),
             Item(ActiveShiftMode),
@@ -950,6 +958,9 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(ResetWheel),
         ],
         Tab::Hud => vec![
+            Header("SETTINGS FOR"),
+            Item(EditScope),
+            Item(ResetCarSettings),
             Header("SPEEDOMETER"),
             Item(SpeedoLayout),
             Item(SpeedoUnits),
@@ -3484,6 +3495,11 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        EditScope => config::set_editing_car(!config::editing_car()),
+        ResetCarSettings if confirm => {
+            config::reset_car_settings();
+            st.ensure_selected_visible();
+        }
         SpeedoLayoutVehicle => {
             if let Some((_, hash)) = crate::drivecam::current_vehicle_seat()
                 && hash != 0
@@ -4934,6 +4950,26 @@ fn build_rows(
                 "Layout",
                 format!("< {} >", cfg.speedometer_layout.display_name()),
                 ValueTone::Normal,
+                false,
+            ),
+            EditScope => {
+                let car = config::active_car();
+                let (value, tone) = if car == 0 {
+                    ("All Cars (get in a vehicle)".to_owned(), ValueTone::Muted)
+                } else if config::editing_car() {
+                    (format!("This Car  {car:08X}"), ValueTone::Accent)
+                } else {
+                    ("All Cars".to_owned(), ValueTone::Normal)
+                };
+                RowRender::item("Edit Settings For", format!("< {value} >"), tone, false)
+            }
+            ResetCarSettings => RowRender::item(
+                format!(
+                    "Reset This Car's Settings ({})",
+                    config::car_setting_count()
+                ),
+                "[Click / Enter]",
+                ValueTone::Action,
                 false,
             ),
             SpeedoLayoutVehicle => RowRender::item(
@@ -6427,6 +6463,10 @@ fn item_description(id: ItemId) -> &'static str {
         SpeedoLayout => {
             "The speedometer style. Cycle through them all, or set one for each type of vehicle on the STYLES tab."
         }
+        EditScope => {
+            "All Cars changes every car. This Car keeps the changes below that suit one car (assists, exhaust, shifting, FOV, lamps) for the car you are in; the rest stays global. Resets when the menu closes."
+        }
+        ResetCarSettings => "Clears this car's own settings so it follows All Cars again.",
         SpeedoLayoutVehicle => {
             "Gives the vehicle you are in its own style, remembered by model. Default uses the style for its type, or the main one."
         }

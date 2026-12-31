@@ -305,7 +305,7 @@ mod runtime {
 
         let ini_path = mod_dir.join("villain_fpv.ini");
         let mut watcher = IniWatcher::new(ini_path.clone());
-        crate::apply_all(&watcher.current, true);
+        crate::apply_all(&crate::config::snapshot(), true);
 
         // Hook XInputGetState and DXGI immediately so we catch swapchain creation.
         let host_base = unsafe { ffi::GetModuleHandleW(null()) } as usize;
@@ -381,7 +381,7 @@ mod runtime {
             unsafe { crate::view_key::try_hook(game_base) };
             unsafe { d3d12_overlay::maintain() };
             if watcher.reload(false) {
-                crate::apply_all(&watcher.current, false);
+                crate::apply_all(&crate::config::snapshot(), false);
                 crate::log(&format!(
                     "villain-fpv: reloaded {}",
                     watcher.path().display()

@@ -34,6 +34,7 @@ mod settings_file;
 mod shop;
 mod speedometer;
 mod vehicle_layouts;
+mod vehicle_profiles;
 mod view_key;
 mod wheel;
 #[cfg(any(windows, test))]
@@ -379,7 +380,7 @@ extern "C" fn on_reload() {
     if let Ok(mut watcher) = lock.try_lock()
         && watcher.reload(false)
     {
-        apply_all(&watcher.current, false);
+        apply_all(&config::snapshot(), false);
         log(&format!(
             "villain-fpv: reloaded {}",
             watcher.path().display()
@@ -468,6 +469,7 @@ extern "C" fn on_wheel(delta: i32) -> bool {
 #[cfg(unix)]
 extern "C" fn on_overlay(ov: &Overlay) {
     let Some(host) = HOST.get() else { return };
+    config::vehicle_tick();
     speedometer::draw(ov, host.base);
     overlay_menu::draw(ov, host.base);
 }
@@ -577,7 +579,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
         let _ = BACKUP.set(Mutex::new(backup));
     }
     let watcher = IniWatcher::new(ini.clone());
-    apply_all(&watcher.current, true);
+    apply_all(&config::snapshot(), true);
     let _ = INI.set(Mutex::new(watcher));
 
     let base = session.host.base;

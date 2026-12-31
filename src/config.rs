@@ -698,12 +698,20 @@ impl Config {
     /// `text` with only the settings that differ from the defaults.
     pub fn condense(text: &str, notes: bool) -> String {
         settings_file::condense(text, notes, ini_key_val, |t| {
-            (Self::parse(t), crate::vehicle_layouts::parse(t))
+            (
+                Self::parse(t),
+                crate::vehicle_layouts::parse(t),
+                crate::vehicle_profiles::parse(t),
+            )
         })
     }
 
     pub fn parse(text: &str) -> Self {
-        let mut cfg = Self::default();
+        Self::parse_onto(Self::default(), text)
+    }
+
+    /// `cfg` with the settings in `text` laid over it.
+    pub fn parse_onto(mut cfg: Self, text: &str) -> Self {
         for raw in text.lines() {
             let Some((key, val)) = ini_key_val(raw) else {
                 continue;
@@ -1651,7 +1659,8 @@ impl Config {
 
     /// Puts `cfg` into existing INI text, keeping its comments and the settings that the menu does
     /// not change. Settings at their default are left out.
-    pub fn update_ini_text(existing: &str, cfg: &Config) -> String {
+    /// Every setting with the text it has in the settings file.
+    pub fn ini_pairs(cfg: &Config) -> Vec<(&'static str, String)> {
         let fmt_color = |c: Option<[u8; 3]>| match c {
             Some([r, g, b]) => format!("#{r:02X}{g:02X}{b:02X}"),
             None => "default".to_owned(),
@@ -1668,7 +1677,7 @@ impl Config {
                 format!("{v:.0}")
             }
         };
-        let updates: Vec<(&str, String)> = vec![
+        vec![
             ("speedometer", cfg.speedometer.as_ini().to_owned()),
             (
                 "speedometer_boat_knots",
@@ -2035,8 +2044,11 @@ impl Config {
             ("third_person_vehicle", fmt_fov(cfg.third_person_vehicle)),
             ("first_person_foot", fmt_fov(cfg.first_person_foot)),
             ("first_person_vehicle", fmt_fov(cfg.first_person_vehicle)),
-        ];
+        ]
+    }
 
+    pub fn update_ini_text(existing: &str, cfg: &Config) -> String {
+        let updates = Self::ini_pairs(cfg);
         let mut map: HashMap<&str, (&str, bool)> = HashMap::with_capacity(updates.len());
         for (k, v) in &updates {
             map.insert(*k, (v.as_str(), false));
@@ -2199,9 +2211,78 @@ fn parse_fov_value(raw: &str) -> Option<f32> {
 /// settings cleanly without fighting the 1-second `IniWatcher`.
 struct SharedConfig {
     path: Option<PathBuf>,
+    /// The settings in force: the global ones with the active car's own laid over them.
     current: Config,
     /// Our part of the file as last loaded or saved, to tell outside edits from our own saves.
     file_text: Option<String>,
+    /// The global settings while the active car has settings of its own, else `None`, when they
+    /// are `current`.
+    global: Option<Config>,
+    /// The model hash of the vehicle the player is in, `0` on foot.
+    active: u32,
+    /// Edits go to the active car's own settings, not the global ones.
+    edit_car: bool,
+    /// A car's own settings changed and are not saved yet.
+    profiles_dirty: bool,
+}
+
+impl SharedConfig {
+    fn global(&self) -> Config {
+        self.global.unwrap_or(self.current)
+    }
+
+    /// Works out the settings in force again, from the global ones and the active car's own.
+    fn refresh(&mut self) {
+        let global = self.global();
+        let own = crate::vehicle_profiles::get(self.active);
+        if own.is_empty() {
+            self.current = global;
+            self.global = None;
+        } else {
+            self.current = with_car_settings(&global, &own);
+            self.global = Some(global);
+        }
+    }
+}
+
+/// `global` with a car's own settings laid over it.
+pub(crate) fn with_car_settings(
+    global: &Config,
+    own: &crate::vehicle_profiles::Settings,
+) -> Config {
+    let text: String = own.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+    Config::parse_onto(*global, &text)
+}
+
+/// Sorts out an edit made while editing for one car: `before` to `after` is the change to the
+/// settings in force. What a car can have of its own goes to its own settings (and is dropped from
+/// them when it matches the global value again); the rest goes to the global settings. Returns the
+/// car's own settings and the global ones.
+fn route_car_edit(
+    global: &Config,
+    own: &crate::vehicle_profiles::Settings,
+    before: &Config,
+    after: &Config,
+) -> (crate::vehicle_profiles::Settings, Config) {
+    let mut own = own.clone();
+    let mut rest = String::new();
+    let global_pairs = Config::ini_pairs(global);
+    let after_pairs = Config::ini_pairs(after);
+    for ((key, was), (_, now)) in Config::ini_pairs(before).into_iter().zip(after_pairs) {
+        if was == now {
+            continue;
+        }
+        if crate::vehicle_profiles::eligible(key) {
+            if global_pairs.iter().any(|(k, v)| *k == key && *v == now) {
+                own.remove(key);
+            } else {
+                own.insert(key.to_owned(), now);
+            }
+        } else {
+            rest.push_str(&format!("{key} = {now}\n"));
+        }
+    }
+    (own, Config::parse_onto(*global, &rest))
 }
 
 static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
@@ -2376,8 +2457,13 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         first_person_vehicle: 0.0,
     },
     file_text: None,
+    global: None,
+    active: 0,
+    edit_car: false,
+    profiles_dirty: false,
 });
 
+/// The settings in force: the global ones, with the car the player is in laid over them.
 pub fn snapshot() -> Config {
     SHARED
         .lock()
@@ -2386,18 +2472,104 @@ pub fn snapshot() -> Config {
 }
 
 /// Applies an in-memory edit from the overlay menu or Cycle HUD immediately, optionally saving
-/// to `villain_fpv.ini`.
+/// to `villain_fpv.ini`. While editing for a car, what a car can have of its own is saved to it
+/// and not to the global settings. Returns the settings in force.
 pub fn update_live(mutator: impl FnOnce(&mut Config), persist: bool) -> Config {
     let (cfg, path) = {
         let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        mutator(&mut g.current);
+        if g.edit_car && g.active != 0 {
+            let before = g.current;
+            let mut after = before;
+            mutator(&mut after);
+            let own = crate::vehicle_profiles::get(g.active);
+            let (own, global) = route_car_edit(&g.global(), &own, &before, &after);
+            crate::vehicle_profiles::set(g.active, own);
+            g.global = Some(global);
+            g.profiles_dirty = true;
+        } else {
+            let mut global = g.global();
+            mutator(&mut global);
+            g.global = Some(global);
+        }
+        g.refresh();
         (g.current, g.path.clone())
     };
     crate::apply_all(&cfg, false);
     if persist && let Some(p) = path {
-        persist_to_disk(&p, &cfg);
+        persist_all(&p);
     }
     cfg
+}
+
+/// Switches settings to the car the player is in: its own settings go over the global ones and
+/// the ones of the car before come off. Called every frame.
+pub fn vehicle_tick() {
+    let model = crate::drivecam::current_vehicle_seat().map_or(0, |(_, hash)| hash);
+    let menu_open = crate::overlay_menu::is_open();
+    let in_force = {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.edit_car && (model != g.active || !menu_open) {
+            g.edit_car = false;
+        }
+        if g.active == model {
+            return;
+        }
+        let had_own = !crate::vehicle_profiles::get(g.active).is_empty();
+        g.active = model;
+        let own = crate::vehicle_profiles::get(model);
+        if !had_own && own.is_empty() {
+            return;
+        }
+        g.refresh();
+        (g.current, own.contains_key("manual_start_on"))
+    };
+    let (in_force, starts_in_manual) = in_force;
+    crate::apply_all(&in_force, false);
+    // A car that has its own choice of starting in manual starts that way each time it is entered.
+    if starts_in_manual {
+        crate::manual_gearbox::set_manual(in_force.manual_enabled && in_force.manual_start_on);
+    }
+}
+
+/// Whether edits go to the car the player is in, and not to every car.
+pub fn editing_car() -> bool {
+    let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    g.edit_car && g.active != 0
+}
+
+/// The model hash of the car the player is in, `0` on foot.
+pub fn active_car() -> u32 {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner).active
+}
+
+/// Sends edits to the car the player is in (`true`) or to every car. Only a car can be edited for.
+pub fn set_editing_car(on: bool) {
+    let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    g.edit_car = on && g.active != 0;
+}
+
+/// How many settings the car the player is in has of its own.
+pub fn car_setting_count() -> usize {
+    let active = active_car();
+    crate::vehicle_profiles::get(active).len()
+}
+
+/// Gives the car the player is in the global settings again.
+pub fn reset_car_settings() {
+    let (cfg, path) = {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.active == 0 {
+            return;
+        }
+        crate::vehicle_profiles::set(g.active, crate::vehicle_profiles::Settings::new());
+        g.profiles_dirty = true;
+        g.refresh();
+        (g.current, g.path.clone())
+    };
+    crate::apply_all(&cfg, false);
+    if let Some(p) = path {
+        persist_all(&p);
+    }
 }
 
 /// Saves the edit of a vehicle's own layout (see `vehicle_layouts`) to `villain_fpv.ini`.
@@ -2416,12 +2588,32 @@ pub fn save_vehicle_layouts(edit: impl FnOnce(&str) -> String) {
 }
 
 pub fn save_now() {
-    let (cfg, path) = {
-        let g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        (g.current, g.path.clone())
-    };
+    let path = SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .path
+        .clone();
     if let Some(p) = path {
-        persist_to_disk(&p, &cfg);
+        persist_all(&p);
+    }
+}
+
+/// Saves the global settings, and the cars' own when they have changed.
+fn persist_all(path: &Path) {
+    let (global, dirty) = {
+        let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        (g.global(), std::mem::take(&mut g.profiles_dirty))
+    };
+    persist_to_disk(path, &global);
+    if dirty {
+        let profiles = crate::vehicle_profiles::all();
+        let saved = settings_file::update(path, Part::Main, |old| {
+            crate::vehicle_profiles::rewrite(old, &profiles)
+        });
+        if let Some(saved) = saved {
+            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            g.file_text = Some(saved.text);
+        }
     }
 }
 
@@ -2489,7 +2681,8 @@ impl IniWatcher {
         {
             let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
             g.path = Some(path);
-            g.current = w.current;
+            g.global = Some(w.current);
+            g.refresh();
         }
         w
     }
@@ -2518,7 +2711,7 @@ impl IniWatcher {
                     g.file_text
                         .as_deref()
                         .is_some_and(|ours| settings_file::same_text(ours, &text)),
-                    g.current,
+                    g.global(),
                 )
             };
             if ours {
@@ -2538,11 +2731,13 @@ impl IniWatcher {
         self.unsettled = None;
         let parsed = Config::parse(&text);
         crate::vehicle_layouts::load(&text);
+        crate::vehicle_profiles::load(&text);
         let changed = force || parsed != self.current;
         self.current = parsed;
         self.stamp = Some(stamp);
         let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        g.current = parsed;
+        g.global = Some(parsed);
+        g.refresh();
         g.file_text = Some(text);
         changed
     }
@@ -2796,6 +2991,99 @@ mod tests {
         assert!(saved.contains("dial_color_trim = #0A0B0C"));
         assert!(saved.contains("dial_color_text = #F0E0D0"));
         assert_eq!(Config::parse(&saved).dial_colors, cfg.dial_colors);
+    }
+
+    #[test]
+    fn a_cars_own_settings_go_over_the_global_ones() {
+        let global = Config::default();
+        let mut own = crate::vehicle_profiles::Settings::new();
+        own.insert("exhaust_pops".to_owned(), "sport".to_owned());
+        own.insert("assist_abs".to_owned(), "true".to_owned());
+        let car = with_car_settings(&global, &own);
+        assert_eq!(car.exhaust_pops, ExhaustPopMode::Sport);
+        assert!(car.physics_assists.abs);
+        assert_eq!(car.speedometer_layout, global.speedometer_layout);
+        assert_eq!(with_car_settings(&global, &Default::default()), global);
+    }
+
+    #[test]
+    fn an_edit_for_one_car_keeps_what_suits_a_car_and_sends_the_rest_to_every_car() {
+        let global = Config::default();
+        let before = global;
+        let mut after = before;
+        after.exhaust_pops = ExhaustPopMode::Sport;
+        after.physics_assists.abs = true;
+        after.menu_key = key::HOME;
+        let (own, new_global) = route_car_edit(&global, &Default::default(), &before, &after);
+        assert_eq!(own.get("exhaust_pops").map(String::as_str), Some("sport"));
+        assert_eq!(own.get("assist_abs").map(String::as_str), Some("true"));
+        assert!(!own.contains_key("menu_key"));
+        assert_eq!(new_global.menu_key, key::HOME);
+        assert_eq!(new_global.exhaust_pops, global.exhaust_pops);
+        assert!(!new_global.physics_assists.abs);
+    }
+
+    #[test]
+    fn setting_a_car_back_to_the_global_value_drops_its_own() {
+        let global = Config::default();
+        let mut on = global;
+        on.exhaust_pops = ExhaustPopMode::Sport;
+        let (own, _) = route_car_edit(&global, &Default::default(), &global, &on);
+        assert_eq!(own.len(), 1);
+        let car = with_car_settings(&global, &own);
+        let (own, _) = route_car_edit(&global, &own, &car, &global);
+        assert!(own.is_empty());
+    }
+
+    #[test]
+    #[ignore = "changes the shared settings of the whole process; run it alone"]
+    fn editing_for_a_car_changes_only_that_car_and_every_car_still_follows_the_global() {
+        let enter = |model: u32| {
+            let mut g = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            g.active = model;
+            g.refresh();
+        };
+        enter(0x1111);
+        let stock = snapshot().exhaust_pops;
+        assert_ne!(stock, ExhaustPopMode::Sport);
+
+        set_editing_car(true);
+        assert!(editing_car());
+        update_live(|c| c.exhaust_pops = ExhaustPopMode::Sport, false);
+        assert_eq!(snapshot().exhaust_pops, ExhaustPopMode::Sport);
+        assert_eq!(car_setting_count(), 1);
+
+        enter(0x2222);
+        assert_eq!(
+            snapshot().exhaust_pops,
+            stock,
+            "another car keeps the global value"
+        );
+
+        // An edit for every car reaches the other car but not the one with its own value.
+        set_editing_car(false);
+        update_live(|c| c.exhaust_pops = ExhaustPopMode::Loud, false);
+        assert_eq!(snapshot().exhaust_pops, ExhaustPopMode::Loud);
+        enter(0x1111);
+        assert_eq!(snapshot().exhaust_pops, ExhaustPopMode::Sport);
+
+        reset_car_settings();
+        assert_eq!(snapshot().exhaust_pops, ExhaustPopMode::Loud);
+        assert_eq!(car_setting_count(), 0);
+
+        enter(0);
+        update_live(|c| c.exhaust_pops = stock, false);
+    }
+
+    #[test]
+    fn a_cars_own_settings_survive_a_save_of_the_global_ones() {
+        let mut own = crate::vehicle_profiles::Settings::new();
+        own.insert("exhaust_pops".to_owned(), "sport".to_owned());
+        let profiles = std::collections::BTreeMap::from([(0x1234_abcdu32, own)]);
+        let with_car = crate::vehicle_profiles::rewrite(Config::default_ini(), &profiles);
+        let saved = Config::update_ini_text(&with_car, &Config::default());
+        assert_eq!(crate::vehicle_profiles::parse(&saved), profiles);
+        assert_eq!(Config::parse(&saved), Config::default());
     }
 
     #[test]

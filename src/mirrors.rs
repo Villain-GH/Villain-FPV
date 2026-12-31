@@ -45,6 +45,10 @@ const RVA_BONE_DATA: usize = 0x4da_1090;
 const RVA_BREAK_HIDE_COMP: usize = 0x4fe_37f0;
 const RVA_BREAK_HIDE_TYPE: usize = 0x6c4_00c0;
 const RVA_CLEAR_BONE_SUBTREE: usize = 0x4da_cb30;
+/// `EntityType2_GetComponent0x0F(handle)`: the vehicle's door and part component (same prologue
+/// shape as the break-hide getter; the RVA is what tells them apart).
+const RVA_DOOR_COMP: usize = 0x4f1_bf10;
+const PROLOGUE_DOOR_COMP: [u8; 8] = [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d];
 const RVA_PART_CLEAR_FLAG: usize = 0x4da_cc50;
 const RVA_BITBUF_CLEAR_BIT: usize = 0x19b_86a0;
 
@@ -527,6 +531,7 @@ static WINDOW_STATE_OK: AtomicBool = AtomicBool::new(false);
 static FOLD_OK: AtomicBool = AtomicBool::new(false);
 static REST_POSE_OK: AtomicBool = AtomicBool::new(false);
 static BREAK_HIDE_COMP_OK: AtomicBool = AtomicBool::new(false);
+static DOOR_COMP_OK: AtomicBool = AtomicBool::new(false);
 static CLEAR_SUBTREE_OK: AtomicBool = AtomicBool::new(false);
 static PART_CLEAR_OK: AtomicBool = AtomicBool::new(false);
 static BITBUF_CLEAR_OK: AtomicBool = AtomicBool::new(false);
@@ -582,6 +587,10 @@ pub fn install(base: usize, _inst: &mut Install, ini_path: PathBuf) -> bool {
         let break_hide_ok =
             crate::call_site_ok(base, RVA_BREAK_HIDE_COMP, &PROLOGUE_BREAK_HIDE_COMP);
         BREAK_HIDE_COMP_OK.store(break_hide_ok, Ordering::Release);
+        DOOR_COMP_OK.store(
+            crate::call_site_ok(base, RVA_DOOR_COMP, &PROLOGUE_DOOR_COMP),
+            Ordering::Release,
+        );
         let clear_subtree_ok =
             crate::call_site_ok(base, RVA_CLEAR_BONE_SUBTREE, &PROLOGUE_CLEAR_BONE_SUBTREE);
         CLEAR_SUBTREE_OK.store(clear_subtree_ok, Ordering::Release);
@@ -1632,6 +1641,41 @@ fn collect_break_hide_hashes(
     out
 }
 
+/// Bone indices of every door-component part (doors, hood, trunk) of a vehicle: the component holds
+/// `count` at `+0x24` and an array pointer at `+0x30` of `0xC0`-byte entries, each pointing at its
+/// definition (`+8`) whose `+0x30` is the part's bone index.
+fn door_part_bones(
+    comp: usize,
+    total_bones: i32,
+    read_u32: impl Fn(usize) -> Option<u32>,
+    read_usize: impl Fn(usize) -> Option<usize>,
+) -> Vec<i32> {
+    const STRIDE: usize = 0xC0;
+    const MAX_PARTS: u32 = 32;
+    if comp < 0x10000 {
+        return Vec::new();
+    }
+    let count = read_u32(comp + 0x24).unwrap_or(0);
+    let array = read_usize(comp + 0x30).unwrap_or(0);
+    if count == 0 || count > MAX_PARTS || array < 0x10000 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 0..count as usize {
+        let def = read_usize(array + i * STRIDE + 8).unwrap_or(0);
+        if def < 0x10000 {
+            continue;
+        }
+        if let Some(bone) = read_u32(def + 0x30).and_then(|b| i32::try_from(b).ok())
+            && (0..total_bones).contains(&bone)
+            && !out.contains(&bone)
+        {
+            out.push(bone);
+        }
+    }
+    out
+}
+
 /// True when clearing hide flag `0x01` on a bone will clear the latched `0x01` flag or make a
 /// `BitBuffer_SetBit`-hidden bone visible without disturbing intentional hide bits (`0x02..=0x20`).
 fn needs_bit0_clear(skel_hidden: bool, frag_flags: u8) -> bool {
@@ -1699,6 +1743,26 @@ unsafe fn unhide_repaired_bones(
                 {
                     bone_indices.push(idx);
                 }
+            }
+        }
+    }
+
+    // Doors, the hood and the trunk: a part that was knocked off is hidden like a broken mirror, and
+    // the repair resets its door state but leaves the bone hidden.
+    if DOOR_COMP_OK.load(Ordering::Relaxed)
+        && let Some(veh_handle) = crate::read_mem::<u32>((veh_ptr as usize) + 0x9c)
+    {
+        let get_comp: extern "win64" fn(u32) -> usize =
+            unsafe { std::mem::transmute(title_base + RVA_DOOR_COMP) };
+        let comp = get_comp(veh_handle);
+        for bone in door_part_bones(
+            comp,
+            total_bones,
+            crate::read_mem::<u32>,
+            crate::read_mem::<usize>,
+        ) {
+            if !bone_indices.contains(&bone) {
+                bone_indices.push(bone);
             }
         }
     }
@@ -1892,6 +1956,45 @@ mod tests {
         assert_eq!(all_down(four, |_| true), Some(true));
         assert_eq!(all_down(coupe, |i| i == 0), Some(false));
         assert_eq!(all_down(coupe, |i| i < 2), Some(true));
+    }
+
+    #[test]
+    fn door_parts_give_their_bones_and_skip_bad_entries() {
+        use std::collections::HashMap;
+        let mut u32s: HashMap<usize, u32> = HashMap::new();
+        let mut ptrs: HashMap<usize, usize> = HashMap::new();
+        let comp = 0x1_0000;
+        let array = 0x2_0000;
+        u32s.insert(comp + 0x24, 4);
+        ptrs.insert(comp + 0x30, array);
+        // Hood -> bone 12, door -> bone 30, a null definition, a bone past the skeleton.
+        for (i, def, bone) in [(0, 0x3_0000, 12u32), (1, 0x3_1000, 30), (3, 0x3_3000, 400)] {
+            ptrs.insert(array + i * 0xC0 + 8, def);
+            u32s.insert(def + 0x30, bone);
+        }
+        let got = door_part_bones(
+            comp,
+            100,
+            |a| u32s.get(&a).copied(),
+            |a| ptrs.get(&a).copied(),
+        );
+        assert_eq!(got, vec![12, 30]);
+        assert!(
+            door_part_bones(0, 100, |_| Some(1), |_| Some(1)).is_empty(),
+            "no component"
+        );
+        let mut many = u32s.clone();
+        many.insert(comp + 0x24, 5000);
+        assert!(
+            door_part_bones(
+                comp,
+                100,
+                |a| many.get(&a).copied(),
+                |a| ptrs.get(&a).copied()
+            )
+            .is_empty(),
+            "an absurd count is not trusted"
+        );
     }
 
     #[test]

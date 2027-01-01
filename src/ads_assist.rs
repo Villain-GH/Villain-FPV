@@ -53,10 +53,15 @@ pub fn on_pad(out: &mut PadOut, now: Instant) {
         && crate::drivecam::unpaused()
         && !crate::overlay_menu::is_open();
     let armed = live && crate::drivecam::local_player_armed();
-    crate::aim_probe::note_context(aim, out.buttons & pad::RS != 0, live, armed);
-    if assist {
-        out.buttons |= extra_buttons(armed, out.buttons, out.left_trigger, now);
-    }
+    let own_r3 = out.buttons & pad::RS != 0;
+    crate::aim_probe::note_context(aim, own_r3, live, armed);
+    let extra = if assist {
+        extra_buttons(armed, out.buttons, out.left_trigger, now)
+    } else {
+        0
+    };
+    out.buttons |= extra;
+    crate::aim_probe::observe(out.left_trigger, own_r3, extra != 0);
 }
 
 struct Assist {

@@ -67,6 +67,121 @@ pub fn note_context(aim: bool, r3: bool, on_foot_fp: bool, armed: bool) {
     );
 }
 
+/// The game's per-frame list of pressed actions, which `PressedActions_Contains` (0x14C9A0) searches:
+/// an owner object behind the pointer at this RVA holds the entry count (`u32`, `+0xE94`) and an array
+/// of entry pointers (`+0xE98`); each entry's action hash is the `i32` at `+0x24`.
+const PRESSED_OWNER_RVA: usize = 0xA9B_3E18;
+const PRESSED_MAX: u32 = 64;
+/// Action hashes seen while idle that are not reported again while aiming.
+const BASELINE_MAX: usize = 512;
+
+fn pressed_hashes(
+    owner: usize,
+    read_usize: impl Fn(usize) -> Option<usize>,
+    read_u32: impl Fn(usize) -> Option<u32>,
+) -> Vec<u32> {
+    if owner < 0x10000 {
+        return Vec::new();
+    }
+    let count = read_u32(owner + 0xE94).unwrap_or(0);
+    let array = read_usize(owner + 0xE98).unwrap_or(0);
+    if count == 0 || count > PRESSED_MAX || array < 0x10000 {
+        return Vec::new();
+    }
+    (0..count as usize)
+        .filter_map(|i| {
+            let entry = read_usize(array + i * 8).filter(|&e| e >= 0x10000)?;
+            read_u32(entry + 0x24)
+        })
+        .collect()
+}
+
+/// What the trigger is doing, in the game's own first-person aim thresholds (0.10 and 0.78).
+fn trigger_band(lt: f32) -> u8 {
+    match lt {
+        x if x >= 0.78 => 3,
+        x if x >= 0.35 => 2,
+        x if x >= 0.10 => 1,
+        _ => 0,
+    }
+}
+
+/// Logs the timeline of an aim: trigger bands, the player's and our R3 click, and the action hashes
+/// that appear in the game's pressed list only while aiming (idle hashes are left out).
+#[derive(Default)]
+struct Tracker {
+    start: Option<std::time::Instant>,
+    baseline: Vec<u32>,
+    last: Option<(Vec<u32>, u8, bool, bool)>,
+}
+
+impl Tracker {
+    fn step(
+        &mut self,
+        hashes: &[u32],
+        lt: f32,
+        r3: bool,
+        injected: bool,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        let start = *self.start.get_or_insert(now);
+        let band = trigger_band(lt);
+        if band == 0 && !r3 && !injected {
+            for h in hashes {
+                if self.baseline.len() < BASELINE_MAX && !self.baseline.contains(h) {
+                    self.baseline.push(*h);
+                }
+            }
+            self.last = None;
+            return None;
+        }
+        let mut new: Vec<u32> = hashes
+            .iter()
+            .copied()
+            .filter(|h| !self.baseline.contains(h))
+            .collect();
+        new.sort_unstable();
+        new.dedup();
+        let key = (new, band, r3, injected);
+        if self.last.as_ref() == Some(&key) {
+            return None;
+        }
+        let text = format!(
+            "timeline t={}ms lt={lt:.2} band={band} r3={} injected={} new_actions=[{}]",
+            now.saturating_duration_since(start).as_millis(),
+            u8::from(r3),
+            u8::from(injected),
+            key.0
+                .iter()
+                .map(|h| format!("{h:#x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        self.last = Some(key);
+        Some(text)
+    }
+}
+
+static TRACKER: Mutex<Option<Tracker>> = Mutex::new(None);
+
+/// Called every pad frame while the probe is on: `r3` is the player's own click, `injected` ours.
+pub fn observe(lt: f32, r3: bool, injected: bool) {
+    let base = crate::drivecam::title_base();
+    if base == 0 || !enabled() {
+        return;
+    }
+    let owner = crate::read_mem::<usize>(base + PRESSED_OWNER_RVA).unwrap_or(0);
+    let hashes = pressed_hashes(owner, crate::read_mem::<usize>, crate::read_mem::<u32>);
+    let line = TRACKER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(Tracker::default)
+        .step(&hashes, lt, r3, injected, std::time::Instant::now());
+    if let Some(line) = line {
+        say(&line);
+    }
+}
+
 fn say(msg: &str) {
     let n = LOGGED.fetch_add(1, Ordering::Relaxed);
     if n < LOG_BUDGET {
@@ -221,6 +336,57 @@ mod tests {
         assert!((5..=19).contains(&RETICLE_HEAD.len()));
         assert!((5..=19).contains(&TOGGLE_HEAD.len()));
         assert_eq!(TOGGLE_CALLBACKS.len(), TOGGLES.len());
+    }
+
+    #[test]
+    fn the_pressed_list_is_read_through_its_entry_pointers() {
+        use std::collections::HashMap;
+        let owner = 0x1_0000;
+        let array = 0x2_0000;
+        let mut ptrs: HashMap<usize, usize> = HashMap::new();
+        let mut u32s: HashMap<usize, u32> = HashMap::new();
+        u32s.insert(owner + 0xE94, 3);
+        ptrs.insert(owner + 0xE98, array);
+        for (i, (entry, hash)) in [(0x3_0000usize, 0xAAu32), (0, 0), (0x3_1000, 0xBB)]
+            .into_iter()
+            .enumerate()
+        {
+            ptrs.insert(array + i * 8, entry);
+            u32s.insert(entry + 0x24, hash);
+        }
+        let got = pressed_hashes(owner, |a| ptrs.get(&a).copied(), |a| u32s.get(&a).copied());
+        assert_eq!(got, vec![0xAA, 0xBB], "a null entry is skipped");
+        u32s.insert(owner + 0xE94, 9999);
+        assert!(
+            pressed_hashes(owner, |a| ptrs.get(&a).copied(), |a| u32s.get(&a).copied()).is_empty(),
+            "an absurd count is not trusted"
+        );
+        assert!(pressed_hashes(0, |_| Some(1), |_| Some(1)).is_empty());
+    }
+
+    #[test]
+    fn the_timeline_reports_only_aim_time_changes_and_leaves_idle_actions_out() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut t = Tracker::default();
+        // Idle: walking presses 0x11; nothing is logged and it joins the baseline.
+        assert!(t.step(&[0x11], 0.0, false, false, at(0)).is_none());
+        // Trigger reaches the first band, then the second, with the same action list: two lines.
+        let a = t.step(&[0x11], 0.2, false, false, at(100)).unwrap();
+        assert!(a.contains("band=1") && a.contains("new_actions=[]"), "{a}");
+        assert!(
+            t.step(&[0x11], 0.25, false, false, at(110)).is_none(),
+            "same band"
+        );
+        let b = t.step(&[0x11], 0.5, false, true, at(150)).unwrap();
+        assert!(b.contains("band=2") && b.contains("injected=1"), "{b}");
+        // The game registers a new action: it is named, the idle one is not.
+        let c = t.step(&[0x11, 0xBEEF], 0.9, false, true, at(190)).unwrap();
+        assert!(c.contains("0xbeef") && !c.contains("0x11 "), "{c}");
+        assert!(c.contains("t=190ms"), "{c}");
+        // Let go: a silent return to idle, and the next aim starts a fresh timeline.
+        assert!(t.step(&[], 0.0, false, false, at(300)).is_none());
+        assert!(t.step(&[], 0.2, false, false, at(400)).is_some());
     }
 
     #[test]

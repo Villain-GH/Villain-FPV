@@ -66,6 +66,52 @@ impl GpsAvoidHighways {
     }
 }
 
+/// How the camera's depth of field is handled (`perfect_focus`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusMode {
+    /// The game's own depth of field.
+    Off,
+    /// The game's depth of field, except sharp world whenever the game pulls focus close (phone, card, book, text).
+    Close,
+    /// No depth of field anywhere.
+    Always,
+}
+
+impl FocusMode {
+    pub fn as_ini(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Close => "close",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Close => "CLOSE-UPS",
+            Self::Always => "ALWAYS",
+        }
+    }
+
+    pub fn parse(val: &str) -> Option<Self> {
+        match val.trim().to_ascii_lowercase().as_str() {
+            "close" | "closeups" | "close-ups" | "close_ups" | "true" | "on" | "1" => {
+                Some(Self::Close)
+            }
+            "always" | "all" => Some(Self::Always),
+            "off" | "false" | "0" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self, dir: i32) -> Self {
+        const ALL: [FocusMode; 3] = [FocusMode::Off, FocusMode::Close, FocusMode::Always];
+        let idx = ALL.iter().position(|m| *m == self).unwrap_or(1) as i32;
+        ALL[(idx + dir).rem_euclid(3) as usize]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedoPopupMode {
     MoveAway,
@@ -553,7 +599,7 @@ pub struct Config {
     pub first_person: bool,
     pub first_person_driving_only: bool,
     pub phone_focus: bool,
-    pub perfect_focus: bool,
+    pub perfect_focus: FocusMode,
     pub fair_races: bool,
     pub fov_lod_fix: bool,
     pub vehicle_entry_forward: bool,
@@ -671,7 +717,7 @@ impl Default for Config {
             first_person: true,
             first_person_driving_only: false,
             phone_focus: true,
-            perfect_focus: true,
+            perfect_focus: FocusMode::Close,
             fair_races: true,
             fov_lod_fix: true,
             vehicle_entry_forward: true,
@@ -1581,8 +1627,8 @@ impl Config {
                     }
                 }
                 "perfect_focus" => {
-                    if let Some(b) = parse_bool(val) {
-                        cfg.perfect_focus = b;
+                    if let Some(m) = FocusMode::parse(val) {
+                        cfg.perfect_focus = m;
                     }
                 }
                 "fair_races" => {
@@ -2040,7 +2086,7 @@ impl Config {
                 cfg.first_person_driving_only.to_string(),
             ),
             ("phone_focus", cfg.phone_focus.to_string()),
-            ("perfect_focus", cfg.perfect_focus.to_string()),
+            ("perfect_focus", cfg.perfect_focus.as_ini().to_string()),
             ("fair_races", cfg.fair_races.to_string()),
             ("fov_lod_fix", cfg.fov_lod_fix.to_string()),
             (
@@ -2466,7 +2512,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         first_person: true,
         first_person_driving_only: false,
         phone_focus: true,
-        perfect_focus: true,
+        perfect_focus: FocusMode::Close,
         fair_races: true,
         fov_lod_fix: true,
         vehicle_entry_forward: true,
@@ -3018,6 +3064,20 @@ mod tests {
         assert!(saved.contains("dial_color_trim = #0A0B0C"));
         assert!(saved.contains("dial_color_text = #F0E0D0"));
         assert_eq!(Config::parse(&saved).dial_colors, cfg.dial_colors);
+    }
+
+    #[test]
+    fn the_focus_mode_reads_words_and_the_old_true_false_and_cycles() {
+        assert_eq!(FocusMode::parse("close"), Some(FocusMode::Close));
+        assert_eq!(FocusMode::parse("always"), Some(FocusMode::Always));
+        assert_eq!(FocusMode::parse("off"), Some(FocusMode::Off));
+        assert_eq!(FocusMode::parse("true"), Some(FocusMode::Close));
+        assert_eq!(FocusMode::parse("false"), Some(FocusMode::Off));
+        assert_eq!(FocusMode::parse("nonsense"), None);
+        assert_eq!(FocusMode::Off.cycle(1), FocusMode::Close);
+        assert_eq!(FocusMode::Always.cycle(1), FocusMode::Off);
+        assert_eq!(FocusMode::Off.cycle(-1), FocusMode::Always);
+        assert_eq!(Config::default().perfect_focus, FocusMode::Close);
     }
 
     #[test]

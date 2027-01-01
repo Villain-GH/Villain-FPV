@@ -2716,7 +2716,8 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             cfg_dirty = true;
         }
         PerfectFocus => {
-            config::update_live(|c| c.perfect_focus = !c.perfect_focus, false);
+            let step = if dir != 0 { dir } else { 1 };
+            config::update_live(|c| c.perfect_focus = c.perfect_focus.cycle(step), false);
             cfg_dirty = true;
         }
         FairRaces => {
@@ -4161,7 +4162,16 @@ fn build_rows(
                 false,
             ),
             PhoneFocus => RowRender::toggle("Phone Focus Fix", cfg.phone_focus, false),
-            PerfectFocus => RowRender::toggle("Perfect Focus", cfg.perfect_focus, false),
+            PerfectFocus => RowRender::item(
+                "Perfect Focus",
+                format!("< {} >", cfg.perfect_focus.display_name()),
+                if cfg.perfect_focus == config::FocusMode::Off {
+                    ValueTone::Off
+                } else {
+                    ValueTone::Normal
+                },
+                false,
+            ),
             FairRaces => RowRender::toggle("Fair Races", cfg.fair_races, false),
             BaseExposure => RowRender::slider(
                 "Base Exposure (EV)",
@@ -6341,7 +6351,7 @@ fn item_description(id: ItemId) -> &'static str {
         }
         PhoneFocus => "Keeps the world sharp instead of blurred during 1P phone calls.",
         PerfectFocus => {
-            "Always sharp, everywhere: no depth-of-field blur on cards, books, phone, speaker calls or close-ups."
+            "Sharp world whenever the game pulls focus close (cards, books, phone, speaker calls, close-ups). ALWAYS removes all depth of field."
         }
         BaseExposure => "Base exterior exposure offset (EV) while seated in 1P vehicles.",
         SpeedExposure => "Target exterior exposure (EV) ramped smoothly as speed climbs.",

@@ -533,8 +533,7 @@ pub fn update_stability_verdict(
     };
     let under = vel_fwd > 5.0 && under_deg > 5.0;
 
-    let over_deg = (vel_fwd / speed.max(0.1)).clamp(-1.0, 1.0).acos() * rad_to_deg;
-    let over_deg = if over_deg.is_finite() { over_deg } else { 0.0 };
+    let over_deg = slide_angle_deg(vel_right, vel_fwd);
     let now = crate::manual_gearbox::ms().max(1);
 
     if awd_on {
@@ -614,6 +613,15 @@ pub fn update_stability_verdict(
 }
 
 // ---- Pure, unit-tested physics assist algorithms -----------------------------
+
+/// Angle in degrees between the car's heading and where it is really going, from the chassis
+/// velocity. It was `acos(vel_fwd / speed)` with `speed` from another source, which reads a fake
+/// 5 to 13 degree slide at highway speed when the two differ by 0.5 to 2.5%, and the stability
+/// control then braked a car going straight.
+pub fn slide_angle_deg(vel_right: f32, vel_fwd: f32) -> f32 {
+    let deg = vel_right.abs().atan2(vel_fwd.max(0.0)).to_degrees();
+    if deg.is_finite() { deg } else { 0.0 }
+}
 
 /// Pure viscous LSD calculation for one driven axle: returns `(delta_fast, delta_slow)`
 /// torque transfer amount (`>= 0`) to move from the faster-spinning wheel to the slower one.
@@ -1337,6 +1345,26 @@ pub fn install(base: usize, inst: &mut Install) -> (bool, bool, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_slide_angle_comes_from_sideways_speed_not_a_second_speed_reading() {
+        assert_eq!(slide_angle_deg(0.0, 40.0), 0.0, "straight down the highway");
+        assert!(
+            slide_angle_deg(0.2, 40.0) < 0.5,
+            "a little drift is not a slide"
+        );
+        let real = slide_angle_deg(3.5, 40.0);
+        assert!((real - 5.0).abs() < 0.2, "a real slide: {real}");
+        assert!(
+            (slide_angle_deg(-3.5, 40.0) - real).abs() < 1e-5,
+            "either side"
+        );
+        assert!(
+            slide_angle_deg(5.0, -3.0) > 80.0,
+            "reversing sideways is a big angle"
+        );
+        assert_eq!(slide_angle_deg(f32::NAN, 10.0), 0.0);
+    }
+
     use super::*;
 
     #[test]

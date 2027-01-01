@@ -646,6 +646,7 @@ enum ItemId {
     VehicleEntryForward,
     OnFootAds,
     PhoneFocus,
+    PerfectFocus,
     BaseExposure,
     SpeedExposure,
     DriveCamEnabled,
@@ -807,6 +808,7 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(VehicleEntryForward),
             Item(OnFootAds),
             Item(PhoneFocus),
+            Item(PerfectFocus),
             Header("EXPOSURE (1P VEHICLE)"),
             Item(BaseExposure),
             Item(SpeedExposure),
@@ -2713,6 +2715,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             config::update_live(|c| c.phone_focus = !c.phone_focus, false);
             cfg_dirty = true;
         }
+        PerfectFocus => {
+            config::update_live(|c| c.perfect_focus = !c.perfect_focus, false);
+            cfg_dirty = true;
+        }
         FairRaces => {
             config::update_live(|c| c.fair_races = !c.fair_races, false);
             cfg_dirty = true;
@@ -4155,6 +4161,7 @@ fn build_rows(
                 false,
             ),
             PhoneFocus => RowRender::toggle("Phone Focus Fix", cfg.phone_focus, false),
+            PerfectFocus => RowRender::toggle("Perfect Focus", cfg.perfect_focus, false),
             FairRaces => RowRender::toggle("Fair Races", cfg.fair_races, false),
             BaseExposure => RowRender::slider(
                 "Base Exposure (EV)",
@@ -6333,6 +6340,9 @@ fn item_description(id: ItemId) -> &'static str {
             "In 1P on foot, aim starts down the sights if your last aim ended there. Your own R3 clicks while aiming are what it remembers."
         }
         PhoneFocus => "Keeps the world sharp instead of blurred during 1P phone calls.",
+        PerfectFocus => {
+            "Always sharp, everywhere: no depth-of-field blur on cards, books, phone, speaker calls or close-ups."
+        }
         BaseExposure => "Base exterior exposure offset (EV) while seated in 1P vehicles.",
         SpeedExposure => "Target exterior exposure (EV) ramped smoothly as speed climbs.",
         DriveCamEnabled => "Hooks 1P driving camera for head physics, speed FOV & seat offsets.",

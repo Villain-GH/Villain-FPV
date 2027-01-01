@@ -30,6 +30,7 @@ mod minimap;
 mod mirrors;
 mod odometer;
 mod overlay_menu;
+mod perfect_focus;
 mod phone_focus;
 mod register_vehicle;
 mod settings_file;
@@ -359,6 +360,7 @@ pub(crate) fn apply_all(cfg: &config::Config, initial: bool) {
     gps::apply_config(cfg);
     gps_arrows::apply_config(cfg);
     phone_focus::set_enabled(cfg.phone_focus);
+    perfect_focus::apply_config(cfg);
     fair_races::set_enabled(cfg.fair_races);
     fov::apply_config(cfg);
     wheel::apply_config(cfg);
@@ -600,6 +602,7 @@ pub unsafe extern "C" fn pengvin_mod_v2(
     let pf = phone_focus::start(base).is_ok();
     fair_races::install(base, install);
     aim_probe::install(base, install);
+    perfect_focus::install(base, install);
     let fovs = fov::install(base);
     let lod = fov::install_lod_fix(base, install);
     let (wh_steer, wh_anim) = wheel::install(base, install);

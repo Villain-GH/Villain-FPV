@@ -519,6 +519,9 @@ unsafe extern "win64" fn before_finalize(regs: *mut RegsEx) {
         return;
     }
     let entering = ENTRY_PENDING.swap(false, Ordering::AcqRel);
+    if crate::aim_probe::enabled() {
+        crate::aim_probe::note_look(cam as usize, phone_open(base), clock_ms());
+    }
     unsafe {
         drive_camera(regs, base, cam, entering);
         entry_zoom::first_person(cam, entering);

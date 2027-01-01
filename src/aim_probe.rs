@@ -319,6 +319,52 @@ pub fn install(base: usize, inst: &mut Install) -> bool {
     any
 }
 
+/// Where the first-person camera object keeps the look controller and its pitch numbers: the window the look probe dumps
+/// (`cam + 0x2A00 .. 0x2E00`, the look helper at `cam + 0x1080` plus `0x1C20` and around).
+const LOOK_WINDOW: (usize, usize) = (0x2A00, 0x400);
+/// Lines the look probe may write per session.
+const LOOK_BUDGET: u32 = 160;
+static LOOK_LOGGED: AtomicU32 = AtomicU32::new(0);
+static LOOK_LAST: Mutex<Option<(bool, u64)>> = Mutex::new(None);
+
+/// Keeps the floats of a window that are real numbers (finite, below 100 in size, not zero) as `offset=value`.
+fn look_words(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, w) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let v = f32::from_le_bytes(*w);
+        if v.is_finite() && v != 0.0 && v.abs() < 100.0 && v.abs() > 1e-4 {
+            out.push_str(&format!(" {:x}={v:.3}", LOOK_WINDOW.0 + i * 4));
+        }
+    }
+    out
+}
+
+/// Logs the look controller's numbers of the first-person camera `cam` while the phone is up or down, on every change of
+/// that and every 1.5 s, to find the pitch limit the phone sets. Log only: off unless `aim_probe = true`.
+pub fn note_look(cam: usize, phone: bool, now_ms: u64) {
+    if !enabled() || LOOK_LOGGED.load(Ordering::Relaxed) >= LOOK_BUDGET {
+        return;
+    }
+    let mut last = LOOK_LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let due = match *last {
+        Some((was, at)) => was != phone || now_ms.saturating_sub(at) >= 1500,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last = Some((phone, now_ms));
+    drop(last);
+    let Some(bytes) = crate::read_mem::<[u8; LOOK_WINDOW.1]>(cam + LOOK_WINDOW.0) else {
+        return;
+    };
+    LOOK_LOGGED.fetch_add(1, Ordering::Relaxed);
+    crate::log(&format!(
+        "aim probe: look phone={phone}{}",
+        look_words(&bytes)
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +444,15 @@ mod tests {
         assert!(enabled());
         apply_config(&Config::default());
         assert!(!enabled());
+    }
+
+    #[test]
+    fn the_look_dump_keeps_only_real_numbers() {
+        let mut b = vec![0u8; 16];
+        b[0..4].copy_from_slice(&0.5f32.to_le_bytes());
+        b[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        b[8..12].copy_from_slice(&1.0e9f32.to_le_bytes());
+        b[12..16].copy_from_slice(&(-0.25f32).to_le_bytes());
+        assert_eq!(look_words(&b), " 2a00=0.500 2a0c=-0.250");
     }
 }

@@ -108,6 +108,7 @@ struct State {
     units: SpeedoUnits,
     boat_knots: bool,
     lamps_enabled: bool,
+    strip_enabled: bool,
     boost_enabled: bool,
     boost_psi: f32,
     boost_all: bool,
@@ -152,6 +153,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     units: SpeedoUnits::Mph,
     boat_knots: false,
     lamps_enabled: true,
+    strip_enabled: true,
     boost_enabled: true,
     boost_psi: 20.0,
     boost_all: false,
@@ -222,6 +224,7 @@ pub fn apply_config(cfg: &Config) {
     s.units = cfg.speedometer;
     s.boat_knots = cfg.speedometer_boat_knots;
     s.lamps_enabled = cfg.speedometer_lamps;
+    s.strip_enabled = cfg.speedometer_strip;
     s.boost_enabled = cfg.speedometer_boost;
     s.boost_psi = cfg.speedometer_boost_psi;
     s.boost_all = cfg.speedometer_boost_all;
@@ -852,7 +855,7 @@ pub fn draw(ov: &Overlay, base: usize) {
         ),
         SpeedoLayout::Off => {}
     }
-    if layout != SpeedoLayout::Off {
+    if layout != SpeedoLayout::Off && s.strip_enabled {
         let strip_top = draw_assist_strip(
             ov,
             display,
@@ -864,6 +867,7 @@ pub fn draw(ov: &Overlay, base: usize) {
             approx_w,
             approx_h,
             dodge_off,
+            layout == SpeedoLayout::Gear,
         );
         if s.gps_route_hud
             && let Some(ref gps) = s.gps_dir
@@ -901,6 +905,7 @@ fn draw_assist_strip(
     box_w: f32,
     box_h: f32,
     dodge: (f32, f32),
+    minimal: bool,
 ) -> f32 {
     let hud = manual_gearbox::assist_hud();
     let phys = crate::wheel::physics::active_lamps();
@@ -949,7 +954,7 @@ fn draw_assist_strip(
         } else if vl.engine_warn {
             badges.push(("ENG".to_owned(), [1.00, 0.79, 0.30, 0.95]));
         }
-        if vl.wheelspin && !phys.tcs {
+        if vl.wheelspin && !phys.tcs && !minimal {
             badges.push(("SLIP".to_owned(), [1.00, 0.72, 0.24, 0.95]));
         }
         if vl.nitrous_active {
@@ -968,22 +973,23 @@ fn draw_assist_strip(
     if hud.jake_active {
         badges.push(("JAKE".to_owned(), [1.0, 0.78, 0.22, 0.95]));
     }
-    if hud.soft_throttle {
+    // The gear-only layout is the least information: no driving-aid flags.
+    if hud.soft_throttle && !minimal {
         badges.push(("SOFT".to_owned(), [0.55, 0.82, 1.0, 0.90]));
     }
-    if phys.abs {
+    if phys.abs && !minimal {
         badges.push(("ABS".to_owned(), [1.0, 0.82, 0.20, 0.95]));
     }
-    if phys.tcs {
+    if phys.tcs && !minimal {
         badges.push(("TCS".to_owned(), [1.0, 0.62, 0.18, 0.95]));
     }
-    if phys.esp {
+    if phys.esp && !minimal {
         badges.push(("ESP".to_owned(), [1.0, 0.42, 0.20, 0.95]));
     }
-    if phys.lsd {
+    if phys.lsd && !minimal {
         badges.push(("LSD".to_owned(), [0.45, 0.92, 0.68, 0.92]));
     }
-    if phys.awd {
+    if phys.awd && !minimal {
         badges.push(("AWD".to_owned(), [0.40, 0.80, 1.0, 0.92]));
     }
     if sig_r {

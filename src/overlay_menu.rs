@@ -762,11 +762,14 @@ enum ItemId {
     SpeedoUnits,
     SpeedoBoatKnots,
     SpeedoLamps,
+    SpeedoStrip,
     SpeedoBoost,
     SpeedoBoostAll,
     SpeedoPopupAvoid,
     SpeedoScale,
     SpeedoOpacity,
+    SpeedoPosX,
+    SpeedoPosY,
     SpeedoDemo,
     Odometer,
     OdometerCounts,
@@ -969,12 +972,15 @@ fn tab_entries(tab: Tab, rgb_open: Option<ColorZone>) -> Vec<RowKind> {
             Item(SpeedoLayout),
             Item(SpeedoUnits),
             Item(SpeedoBoatKnots),
+            Item(SpeedoStrip),
             Item(SpeedoLamps),
             Item(SpeedoBoost),
             Item(SpeedoBoostAll),
             Item(SpeedoPopupAvoid),
             Item(SpeedoScale),
             Item(SpeedoOpacity),
+            Item(SpeedoPosX),
+            Item(SpeedoPosY),
             Item(SpeedoDemo),
             Header("ODOMETER"),
             Item(Odometer),
@@ -2410,6 +2416,8 @@ fn is_slider_item(id: ItemId) -> bool {
         | WheelFfbImpact
         | SpeedoScale
         | SpeedoOpacity
+        | SpeedoPosX
+        | SpeedoPosY
         | MinimapZoomDriving
         | MinimapZoomOnFoot
         | HdrPaperWhite
@@ -2438,6 +2446,14 @@ fn set_slider_frac(st: &mut MenuState, row: usize, frac: f32, now: Instant) -> b
         SpeedoOpacity => {
             let v = ((0.1 + f * 0.9) * 20.0).round() / 20.0;
             config::update_live(|c| c.speedometer_opacity = v.clamp(0.1, 1.0), false);
+            cfg_dirty = true;
+        }
+        SpeedoPosX => {
+            config::update_live(|c| c.speedometer_x = (f * 100.0).round(), false);
+            cfg_dirty = true;
+        }
+        SpeedoPosY => {
+            config::update_live(|c| c.speedometer_y = (f * 100.0).round(), false);
             cfg_dirty = true;
         }
         HdrPaperWhite => {
@@ -3583,6 +3599,10 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
             );
             cfg_dirty = true;
         }
+        SpeedoStrip => {
+            config::update_live(|c| c.speedometer_strip = !c.speedometer_strip, false);
+            cfg_dirty = true;
+        }
         SpeedoLamps => {
             config::update_live(|c| c.speedometer_lamps = !c.speedometer_lamps, false);
             cfg_dirty = true;
@@ -3613,6 +3633,20 @@ fn adjust_selected(st: &mut MenuState, dir: i32, confirm: bool, now: Instant) {
                         ((c.speedometer_scale + dir as f32 * 0.05) * 20.0).round() / 20.0;
                     c.speedometer_scale = c.speedometer_scale.clamp(0.5, 2.5);
                 },
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoPosX if dir != 0 => {
+            config::update_live(
+                |c| c.speedometer_x = (c.speedometer_x + dir as f32 * 2.0).clamp(0.0, 100.0),
+                false,
+            );
+            cfg_dirty = true;
+        }
+        SpeedoPosY if dir != 0 => {
+            config::update_live(
+                |c| c.speedometer_y = (c.speedometer_y + dir as f32 * 2.0).clamp(0.0, 100.0),
                 false,
             );
             cfg_dirty = true;
@@ -5060,6 +5094,11 @@ fn build_rows(
                 cfg.speedometer_boat_knots,
                 cfg.speedometer == config::SpeedoUnits::Off,
             ),
+            SpeedoStrip => RowRender::toggle(
+                "Status Lights",
+                cfg.speedometer_strip,
+                cfg.speedometer == config::SpeedoUnits::Off,
+            ),
             SpeedoLamps => RowRender::toggle(
                 "Indicator Lamps",
                 cfg.speedometer_lamps,
@@ -5096,6 +5135,20 @@ fn build_rows(
                 "Opacity",
                 format!("{}%", (cfg.speedometer_opacity * 100.0).round() as u32),
                 (cfg.speedometer_opacity - 0.1) / 0.9,
+                [0.25, 0.78, 1.0, 0.95],
+                false,
+            ),
+            SpeedoPosX => RowRender::slider(
+                "Position Left / Right",
+                format!("{}%", cfg.speedometer_x.round() as u32),
+                cfg.speedometer_x / 100.0,
+                [0.25, 0.78, 1.0, 0.95],
+                false,
+            ),
+            SpeedoPosY => RowRender::slider(
+                "Position Up / Down",
+                format!("{}%", cfg.speedometer_y.round() as u32),
+                cfg.speedometer_y / 100.0,
                 [0.25, 0.78, 1.0, 0.95],
                 false,
             ),
@@ -6520,6 +6573,9 @@ fn item_description(id: ItemId) -> &'static str {
         SpeedoBoatKnots => {
             "Displays speed in knots (KTS) and odometer in nautical miles (NM) when on boats."
         }
+        SpeedoStrip => {
+            "Every light under the speedometer: turn signals, driving aids (ABS, TCS, ESP), cruise, launch and the lamps below. Off hides them all."
+        }
         SpeedoLamps => {
             "Shows headlights, boat underglow/anchor, check engine, wheel slip & landing gear lamps."
         }
@@ -6534,6 +6590,12 @@ fn item_description(id: ItemId) -> &'static str {
         }
         SpeedoScale => "Size multiplier for the speedometer overlay.",
         SpeedoOpacity => "Transparency of the speedometer overlay.",
+        SpeedoPosX => {
+            "Where the speedometer sits across the screen. 0 is the left edge, 100 the right."
+        }
+        SpeedoPosY => {
+            "Where the speedometer sits down the screen. 0 is the top edge, 100 the bottom."
+        }
         SpeedoDemo => {
             "Shows a live preview speedometer on foot while tuning size, opacity, and colors."
         }

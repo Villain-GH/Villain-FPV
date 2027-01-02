@@ -499,6 +499,7 @@ pub struct Config {
     pub speedometer: SpeedoUnits,
     pub speedometer_boat_knots: bool,
     pub speedometer_lamps: bool,
+    pub speedometer_strip: bool,
     pub speedometer_boost: bool,
     pub speedometer_boost_psi: f32,
     pub speedometer_boost_all: bool,
@@ -625,6 +626,7 @@ impl Default for Config {
             speedometer: SpeedoUnits::Mph,
             speedometer_boat_knots: false,
             speedometer_lamps: true,
+            speedometer_strip: true,
             speedometer_boost: true,
             speedometer_boost_psi: 20.0,
             speedometer_boost_all: false,
@@ -778,6 +780,11 @@ impl Config {
                 "speedometer_boat_knots" | "boat_knots" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.speedometer_boat_knots = b;
+                    }
+                }
+                "speedometer_strip" | "speedo_strip" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.speedometer_strip = b;
                     }
                 }
                 "speedometer_lamps" | "speedo_lamps" => {
@@ -1751,6 +1758,7 @@ impl Config {
                 cfg.speedometer_boat_knots.to_string(),
             ),
             ("speedometer_lamps", cfg.speedometer_lamps.to_string()),
+            ("speedometer_strip", cfg.speedometer_strip.to_string()),
             ("speedometer_boost", cfg.speedometer_boost.to_string()),
             (
                 "speedometer_boost_psi",
@@ -2361,6 +2369,7 @@ static SHARED: Mutex<SharedConfig> = Mutex::new(SharedConfig {
         speedometer: SpeedoUnits::Mph,
         speedometer_boat_knots: false,
         speedometer_lamps: true,
+        speedometer_strip: true,
         speedometer_boost: true,
         speedometer_boost_psi: 20.0,
         speedometer_boost_all: false,

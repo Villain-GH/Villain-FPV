@@ -16,8 +16,9 @@ use crate::manual_gearbox::{PadOut, pad};
 /// Aim trigger level that counts as aiming.
 const AIM_TRIGGER: f32 = 0.35;
 /// How long the trigger is held before the press, so a quick tap (talk, lock-on) does not click.
-/// This is also the time spent in the game's middle aim before the sights, so it is kept short.
-const HOLD: Duration = Duration::from_millis(50);
+/// This is also the time spent in the game's middle aim before the sights. 50 ms was too short for the game to take
+/// the click reliably (tester report on beta.2), so it is back at the 150 ms that worked.
+const HOLD: Duration = Duration::from_millis(150);
 /// How long the added click is held.
 const PRESS: Duration = Duration::from_millis(100);
 
@@ -145,10 +146,10 @@ mod tests {
         let t0 = Instant::now();
         let mut a = Assist::new();
         assert!(!a.step(true, 0, 1.0, ms(t0, 0)), "not yet");
-        assert!(!a.step(true, 0, 1.0, ms(t0, 30)), "still holding off");
-        assert!(a.step(true, 0, 1.0, ms(t0, 60)), "click down");
-        assert!(a.step(true, 0, 1.0, ms(t0, 140)), "click still down");
-        assert!(!a.step(true, 0, 1.0, ms(t0, 170)), "click released");
+        assert!(!a.step(true, 0, 1.0, ms(t0, 100)), "still holding off");
+        assert!(a.step(true, 0, 1.0, ms(t0, 160)), "click down");
+        assert!(a.step(true, 0, 1.0, ms(t0, 240)), "click still down");
+        assert!(!a.step(true, 0, 1.0, ms(t0, 270)), "click released");
         assert!(!a.step(true, 0, 1.0, ms(t0, 2000)), "only once per aim");
     }
 
